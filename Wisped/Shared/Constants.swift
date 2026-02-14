@@ -95,6 +95,15 @@ enum WispedConstants {
         /// The ACTUAL CloudKit record name of the zone owner (never __defaultOwner__)
         /// Used in iMessage URLs so both sender and receiver can identify the zone correctly
         static let actualOwnerRecordName = "wisped_actualOwnerRecordName"
+        
+        /// Last time the user opened the app — used to calculate badge count
+        static let lastSeenDate = "wisped_lastSeenDate"
+        
+        /// Persisted task statuses — survives app termination for change detection
+        static let knownTaskStates = "wisped_knownTaskStates"
+        
+        /// Current badge count — persisted so background pushes can increment it
+        static let badgeCount = "wisped_badgeCount"
     }
     
     // MARK: - Messages Extension

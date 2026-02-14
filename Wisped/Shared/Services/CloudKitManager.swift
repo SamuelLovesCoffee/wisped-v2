@@ -44,9 +44,16 @@ final class CloudKitManager {
         if isZoneOwner {
             ownerName = CKCurrentUserDefaultName
         } else {
-            ownerName = WispedConstants.sharedDefaults.string(
+            if let stored = WispedConstants.sharedDefaults.string(
                 forKey: WispedConstants.DefaultsKey.sharedZoneOwnerName
-            ) ?? CKCurrentUserDefaultName
+            ), !stored.isEmpty {
+                ownerName = stored
+            } else {
+                // This should never happen — if it does, acceptShare didn't store the owner
+                print("[Wisped] ⚠️ CRITICAL: Participant has no stored zone owner! Falling back to __defaultOwner__ which WILL fail.")
+                print("[Wisped] ⚠️ isZoneOwner=\(isZoneOwner), isLinked=\(WispedConstants.sharedDefaults.bool(forKey: WispedConstants.DefaultsKey.isLinked))")
+                ownerName = CKCurrentUserDefaultName
+            }
         }
         
         return CKRecordZone.ID(zoneName: zoneName, ownerName: ownerName)
@@ -173,16 +180,36 @@ final class CloudKitManager {
         
         print("[Wisped] CKAcceptSharesOperation succeeded")
         
-        // Get zone info from the share record itself (works for both record-based and zone-wide shares)
+        // Resolve the actual owner record name — try multiple sources
         let shareRecordID = metadata.share.recordID
         let zoneID = shareRecordID.zoneID
         
-        print("[Wisped] Zone from share — name: \(zoneID.zoneName), owner: \(zoneID.ownerName)")
+        print("[Wisped] Zone from share.recordID — name: \(zoneID.zoneName), owner: \(zoneID.ownerName)")
         
-        // Persist zone info — the owner name from the share is the ACTUAL owner record name
-        WispedConstants.sharedDefaults.set(zoneID.zoneName, forKey: WispedConstants.DefaultsKey.sharedZoneID)
-        WispedConstants.sharedDefaults.set(zoneID.ownerName, forKey: WispedConstants.DefaultsKey.sharedZoneOwnerName)
-        WispedConstants.sharedDefaults.set(zoneID.ownerName, forKey: WispedConstants.DefaultsKey.actualOwnerRecordName)
+        // The owner name from the share might be __defaultOwner__ for zone-wide shares.
+        // Use ownerIdentity as the authoritative source for the actual record name.
+        let actualOwner: String
+        if let ownerRecordID = metadata.ownerIdentity.userRecordID {
+            actualOwner = ownerRecordID.recordName
+            print("[Wisped] Owner from metadata.ownerIdentity: \(actualOwner)")
+        } else if zoneID.ownerName != CKCurrentUserDefaultName && zoneID.ownerName != "__defaultOwner__" {
+            actualOwner = zoneID.ownerName
+            print("[Wisped] Owner from share zoneID: \(actualOwner)")
+        } else {
+            // Last resort — this shouldn't happen
+            print("[Wisped] ⚠️ Could not determine actual owner name!")
+            actualOwner = zoneID.ownerName
+        }
+        
+        // Build the correct zone ID with the actual owner name
+        let resolvedZoneID = CKRecordZone.ID(zoneName: zoneID.zoneName, ownerName: actualOwner)
+        
+        print("[Wisped] Resolved zone — name: \(resolvedZoneID.zoneName), owner: \(resolvedZoneID.ownerName)")
+        
+        // Persist zone info
+        WispedConstants.sharedDefaults.set(resolvedZoneID.zoneName, forKey: WispedConstants.DefaultsKey.sharedZoneID)
+        WispedConstants.sharedDefaults.set(resolvedZoneID.ownerName, forKey: WispedConstants.DefaultsKey.sharedZoneOwnerName)
+        WispedConstants.sharedDefaults.set(resolvedZoneID.ownerName, forKey: WispedConstants.DefaultsKey.actualOwnerRecordName)
         WispedConstants.sharedDefaults.set(false, forKey: WispedConstants.DefaultsKey.isZoneOwner)
         WispedConstants.sharedDefaults.set(true, forKey: WispedConstants.DefaultsKey.isLinked)
         
@@ -197,7 +224,7 @@ final class CloudKitManager {
         let db = container.sharedCloudDatabase
         let (results, _) = try await db.records(
             matching: query,
-            inZoneWith: zoneID,
+            inZoneWith: resolvedZoneID,
             resultsLimit: 1
         )
         
@@ -212,15 +239,27 @@ final class CloudKitManager {
         
         WispedConstants.sharedDefaults.synchronize()
         
-        print("[Wisped] ✅ Persisted — isZoneOwner: false, zone: \(zoneID.zoneName), owner: \(zoneID.ownerName)")
+        print("[Wisped] ✅ Persisted — isZoneOwner: false, zone: \(resolvedZoneID.zoneName), owner: \(resolvedZoneID.ownerName)")
     }
     
     // MARK: - Subscriptions
     
     func subscribeToChanges() async throws {
+        let subscriptionID = "wisped-zone-changes"
+        
+        // Check if subscription already exists
+        do {
+            _ = try await activeDatabase.subscription(for: subscriptionID)
+            print("[Wisped] Subscription already exists ✅")
+            return
+        } catch {
+            // Subscription doesn't exist, create it
+            print("[Wisped] Creating new subscription...")
+        }
+        
         let subscription = CKRecordZoneSubscription(
             zoneID: sharedZoneID,
-            subscriptionID: "wisped-zone-changes"
+            subscriptionID: subscriptionID
         )
         
         let notificationInfo = CKSubscription.NotificationInfo()
@@ -243,5 +282,73 @@ final class CloudKitManager {
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.partnerName)
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.pendingOfflineTasks)
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.actualOwnerRecordName)
+        defaults.removeObject(forKey: WispedConstants.DefaultsKey.lastSeenDate)
+        defaults.removeObject(forKey: WispedConstants.DefaultsKey.knownTaskStates)
+        defaults.removeObject(forKey: WispedConstants.DefaultsKey.badgeCount)
+    }
+    
+    // MARK: - Partner Discovery
+    
+    /// Attempt to discover partner's name from the CKShare participants.
+    /// Call after linking is established. Falls back gracefully if names aren't available.
+    func discoverPartnerName() async {
+        do {
+            // Fetch the share record from the zone
+            let zoneID = sharedZoneID
+            let db = activeDatabase
+            
+            // Query for the SharedList (which has the CKShare attached)
+            let predicate = NSPredicate(value: true)
+            let query = CKQuery(recordType: WispedConstants.RecordType.sharedList, predicate: predicate)
+            
+            let (results, _) = try await db.records(
+                matching: query,
+                inZoneWith: zoneID,
+                resultsLimit: 1
+            )
+            
+            guard let (_, result) = results.first,
+                  let listRecord = try? result.get(),
+                  let shareRef = listRecord.share else {
+                print("[Wisped] No share found on SharedList record")
+                return
+            }
+            
+            // Fetch the CKShare record itself
+            let shareRecord = try await db.record(for: shareRef.recordID)
+            guard let share = shareRecord as? CKShare else {
+                print("[Wisped] Could not cast to CKShare")
+                return
+            }
+            
+            let myRecordName = WispedConstants.sharedDefaults.string(
+                forKey: WispedConstants.DefaultsKey.currentUserRecordName
+            ) ?? ""
+            
+            // Find the participant that isn't us
+            let allParticipants = [share.owner] + share.participants
+            for participant in allParticipants {
+                let participantID = participant.userIdentity.userRecordID?.recordName ?? ""
+                
+                // Skip ourselves
+                if participantID == myRecordName { continue }
+                
+                // Try to get their name
+                if let nameComponents = participant.userIdentity.nameComponents {
+                    let formatter = PersonNameComponentsFormatter()
+                    let name = formatter.string(from: nameComponents)
+                    if !name.isEmpty {
+                        WispedConstants.sharedDefaults.set(name, forKey: WispedConstants.DefaultsKey.partnerName)
+                        print("[Wisped] Partner name discovered: \(name)")
+                        return
+                    }
+                }
+            }
+            
+            print("[Wisped] Partner name not available from CloudKit participants")
+            
+        } catch {
+            print("[Wisped] Partner discovery error: \(error)")
+        }
     }
 }

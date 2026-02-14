@@ -7,8 +7,6 @@ struct TaskListView: View {
     
     @EnvironmentObject var taskStore: TaskStore
     @State private var showingSettings = false
-    @State private var showingAddTask = false
-    @State private var newTaskTitle = ""
     @State private var selectedFilter: TaskFilter = .active
     
     enum TaskFilter: String, CaseIterable {
@@ -37,7 +35,7 @@ struct TaskListView: View {
                 .padding(.horizontal)
                 .padding(.vertical, 8)
                 
-                // Task list — always use List for pull-to-refresh support
+                // Task list
                 List {
                     if taskStore.isLoading && taskStore.tasks.isEmpty {
                         HStack {
@@ -75,28 +73,9 @@ struct TaskListView: View {
                         Image(systemName: "gearshape")
                     }
                 }
-                
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingAddTask = true
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                }
             }
             .sheet(isPresented: $showingSettings) {
                 SettingsView()
-            }
-            .alert("New Wisp", isPresented: $showingAddTask) {
-                TextField("What needs doing?", text: $newTaskTitle)
-                Button("Send") {
-                    createTask()
-                }
-                Button("Cancel", role: .cancel) {
-                    newTaskTitle = ""
-                }
-            } message: {
-                Text("Create a task for your partner")
             }
             // Error banner
             .overlay(alignment: .bottom) {
@@ -143,27 +122,10 @@ struct TaskListView: View {
                 .font(.headline)
                 .foregroundColor(.secondary)
             
-            Text("Send a wisp from Messages\nor tap + to create one here.")
+            Text("Send a wisp from Messages\nto get started.")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
-        }
-    }
-    
-    // MARK: - Actions
-    
-    private func createTask() {
-        let title = newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return }
-        
-        newTaskTitle = ""
-        
-        Task {
-            do {
-                try await taskStore.createTaskForPartner(title: title)
-            } catch {
-                taskStore.errorMessage = "Failed to create task: \(error.localizedDescription)"
-            }
         }
     }
 }

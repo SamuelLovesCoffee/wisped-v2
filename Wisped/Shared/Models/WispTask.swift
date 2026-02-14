@@ -95,8 +95,8 @@ struct WispTask: Identifiable, Equatable {
     }
     
     /// Convert to a CKRecord for saving to CloudKit.
-    /// Sets the SharedList as the parent record — this is CRITICAL for CloudKit sharing.
-    /// Participants can only create records that are children of the shared root record.
+    /// With zone-wide sharing, all records in the zone are automatically shared.
+    /// No parent reference needed (parent references are for hierarchical/record-based sharing only).
     func toCKRecord() -> CKRecord {
         let record = CKRecord(recordType: WispedConstants.RecordType.task, recordID: recordID)
         record[WispedConstants.TaskField.title] = title
@@ -108,21 +108,6 @@ struct WispTask: Identifiable, Equatable {
         record[WispedConstants.TaskField.updatedAt] = updatedAt
         record[WispedConstants.TaskField.completedBy] = completedBy
         record[WispedConstants.TaskField.completedAt] = completedAt
-        
-        // Set parent reference to the SharedList record.
-        // In CloudKit record-based sharing, new records MUST be children of the
-        // shared root record for participants to have permission to create them.
-        if let listRecordName = WispedConstants.sharedDefaults.string(
-            forKey: WispedConstants.DefaultsKey.sharedListRecordName
-        ) {
-            let listRecordID = CKRecord.ID(
-                recordName: listRecordName,
-                zoneID: CloudKitManager.shared.sharedZoneID
-            )
-            record.parent = CKRecord.Reference(recordID: listRecordID, action: .none)
-            print("[Wisped] Task parent set to SharedList: \(listRecordName)")
-        }
-        
         return record
     }
     

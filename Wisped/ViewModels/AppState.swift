@@ -69,6 +69,9 @@ final class AppState: ObservableObject {
         if LinkingManager.shared.linkState == .linked {
             await TaskStore.shared.fetchTasks()
             
+            // Discover partner's name from CloudKit share
+            await CloudKitManager.shared.discoverPartnerName()
+            
             do {
                 try await CloudKitManager.shared.subscribeToChanges()
             } catch {

@@ -8,7 +8,6 @@ import Combine
 import UserNotifications
 import UIKit
 
-/// Observable store for all tasks in the shared list.
 @MainActor
 final class TaskStore: ObservableObject {
     
@@ -19,9 +18,6 @@ final class TaskStore: ObservableObject {
     @Published var tasks: [WispTask] = []
     @Published var isLoading: Bool = false
     @Published var errorMessage: String?
-    
-    // Track previous task IDs and statuses for detecting changes
-    private var previousTaskStates: [String: String] = [:] // [recordName: status]
     
     // MARK: - Computed
     
@@ -49,13 +45,6 @@ final class TaskStore: ObservableObject {
         tasks.filter { $0.isCreatedByMe }
     }
     
-    /// Number of tasks that need the user's attention (for badge count)
-    var actionNeededCount: Int {
-        tasks.filter { task in
-            (task.status == .pending || task.status == .accepted) && !task.isCreatedByMe
-        }.count
-    }
-    
     // MARK: - Init
     
     private init() {}
@@ -65,7 +54,7 @@ final class TaskStore: ObservableObject {
     func fetchTasks() async {
         guard WispedConstants.sharedDefaults.bool(forKey: WispedConstants.DefaultsKey.isLinked) else {
             tasks = []
-            updateBadge()
+            updateBadge(count: 0)
             return
         }
         
@@ -80,18 +69,13 @@ final class TaskStore: ObservableObject {
             let newTasks = records.compactMap { WispTask(from: $0) }
                 .sorted { $0.createdAt > $1.createdAt }
             
-            // Detect changes and send notifications
-            detectChangesAndNotify(oldTasks: tasks, newTasks: newTasks)
+            // Detect partner completions and notify
+            detectPartnerCompletions(newTasks: newTasks)
             
             self.tasks = newTasks
             
-            // Update badge
-            updateBadge()
-            
-            // Store current states for next comparison
-            previousTaskStates = Dictionary(
-                uniqueKeysWithValues: newTasks.map { ($0.id, $0.status.rawValue) }
-            )
+            // Persist known task states to survive app termination
+            persistTaskStates(newTasks)
             
         } catch {
             self.errorMessage = "Failed to load tasks: \(error.localizedDescription)"
@@ -103,8 +87,6 @@ final class TaskStore: ObservableObject {
     
     // MARK: - Create Task
     
-    /// Create a new task in CloudKit. Called by the Messages extension when sending a Wisp.
-    /// Returns the created WispTask (with its CloudKit record name as ID).
     @discardableResult
     func createTask(title: String, assignedTo: String) async throws -> WispTask {
         let ckManager = CloudKitManager.shared
@@ -132,36 +114,28 @@ final class TaskStore: ObservableObject {
             throw WispedError.invalidRecord
         }
         
-        // Update local list
         self.tasks.insert(savedTask, at: 0)
         print("[Wisped] Task created ✅: \(savedTask.id)")
         
         return savedTask
     }
     
-    /// Create a task and assign to partner (convenience — determines partner automatically)
     @discardableResult
     func createTaskForPartner(title: String) async throws -> WispTask {
-        // Ensure user record name is cached (needed by createTask)
         _ = try await CloudKitManager.shared.fetchCurrentUserRecordName()
-        // Assign to partner = anyone who isn't the current user
-        // For now, we store "partner" as the assignee; actual user identity resolved at display time
         return try await createTask(title: title, assignedTo: "partner")
     }
     
     // MARK: - Update Status
     
-    /// Accept a task
     func acceptTask(_ task: WispTask) async throws {
         try await updateTaskStatus(task, newStatus: .accepted)
     }
     
-    /// Reject a task
     func rejectTask(_ task: WispTask) async throws {
         try await updateTaskStatus(task, newStatus: .rejected)
     }
     
-    /// Mark a task as completed
     func completeTask(_ task: WispTask) async throws {
         let currentUser = try await CloudKitManager.shared.fetchCurrentUserRecordName()
         
@@ -182,10 +156,9 @@ final class TaskStore: ObservableObject {
             tasks[index] = updatedTask
         }
         
-        updateBadge()
+        persistTaskStates(tasks)
     }
     
-    /// Update task status (generic)
     private func updateTaskStatus(_ task: WispTask, newStatus: WispedConstants.TaskStatus) async throws {
         let fields: [String: CKRecordValue?] = [
             WispedConstants.TaskField.status: newStatus.rawValue as CKRecordValue,
@@ -202,21 +175,17 @@ final class TaskStore: ObservableObject {
             tasks[index] = updatedTask
         }
         
-        updateBadge()
+        persistTaskStates(tasks)
     }
     
-    // MARK: - Update Status by Record Name (for Messages Extension)
+    // MARK: - Update Status by Record Name (Messages Extension)
     
-    /// Update a task's status by its record name — used by the Messages extension.
-    /// Always uses the local sharedZoneID (which is correct for both owner and participant)
-    /// rather than the zone info from the message URL (which may be stale).
     func updateTaskStatus(
         recordName: String,
         zoneName: String,
         zoneOwnerName: String,
         newStatus: WispedConstants.TaskStatus
     ) async throws {
-        // Use the locally-stored zone ID which is always correct for the current user's database
         let zoneID = CloudKitManager.shared.sharedZoneID
         let recordID = CKRecord.ID(recordName: recordName, zoneID: zoneID)
         
@@ -235,7 +204,6 @@ final class TaskStore: ObservableObject {
     
     // MARK: - Balance Stats
     
-    /// Tasks completed by the current user this week
     var myCompletedThisWeek: Int {
         let startOfWeek = Calendar.current.dateInterval(of: .weekOfYear, for: Date())?.start ?? Date()
         let myID = WispedConstants.sharedDefaults.string(forKey: WispedConstants.DefaultsKey.currentUserRecordName) ?? ""
@@ -247,7 +215,6 @@ final class TaskStore: ObservableObject {
         }.count
     }
     
-    /// Tasks completed by the partner this week
     var partnerCompletedThisWeek: Int {
         let startOfWeek = Calendar.current.dateInterval(of: .weekOfYear, for: Date())?.start ?? Date()
         let myID = WispedConstants.sharedDefaults.string(forKey: WispedConstants.DefaultsKey.currentUserRecordName) ?? ""
@@ -260,11 +227,73 @@ final class TaskStore: ObservableObject {
         }.count
     }
     
-    // MARK: - Badge & Notifications
+    // MARK: - Notification & Badge System
+    //
+    // How it works:
+    // 1. We persist each task's status in UserDefaults (survives app termination)
+    // 2. On each fetch, we compare new statuses against persisted ones
+    // 3. If a task was completed by the PARTNER since last fetch, we:
+    //    a. Post a local notification (visible even when app is in background)
+    //    b. Increment the badge count
+    // 4. Badge clears when user opens the app and pulls to refresh
     
-    /// Update the app icon badge count
-    func updateBadge() {
-        let count = actionNeededCount
+    /// Detect tasks that the partner completed since our last known state.
+    /// Posts local notifications and updates badge count.
+    private func detectPartnerCompletions(newTasks: [WispTask]) {
+        let myID = WispedConstants.sharedDefaults.string(
+            forKey: WispedConstants.DefaultsKey.currentUserRecordName
+        ) ?? ""
+        
+        guard !myID.isEmpty else { return }
+        
+        // Load previously known task states from UserDefaults
+        let knownStates = loadPersistedTaskStates()
+        
+        var newCompletionCount = 0
+        
+        for task in newTasks {
+            let previousStatus = knownStates[task.id]
+            
+            // Only notify if:
+            // 1. Task is now completed
+            // 2. It wasn't completed before (status changed, or we've never seen it completed)
+            // 3. It was completed by the partner, not by us
+            if task.status == .completed,
+               previousStatus != WispedConstants.TaskStatus.completed.rawValue,
+               task.completedBy != myID,
+               task.completedBy != nil {
+                
+                newCompletionCount += 1
+                
+                postLocalNotification(
+                    title: "Task completed ✓",
+                    body: task.title
+                )
+                
+                print("[Wisped] 🔔 Partner completed: \(task.title)")
+            }
+        }
+        
+        if newCompletionCount > 0 {
+            // Add to existing badge count (don't reset it)
+            let currentBadge = WispedConstants.sharedDefaults.integer(
+                forKey: WispedConstants.DefaultsKey.badgeCount
+            )
+            let newBadge = currentBadge + newCompletionCount
+            WispedConstants.sharedDefaults.set(newBadge, forKey: WispedConstants.DefaultsKey.badgeCount)
+            updateBadge(count: newBadge)
+            print("[Wisped] Badge updated: \(currentBadge) → \(newBadge)")
+        }
+    }
+    
+    /// Clear the badge — call when the user has seen the task list
+    func clearBadge() {
+        WispedConstants.sharedDefaults.set(0, forKey: WispedConstants.DefaultsKey.badgeCount)
+        updateBadge(count: 0)
+    }
+    
+    /// Set the app icon badge count
+    private func updateBadge(count: Int) {
         UNUserNotificationCenter.current().setBadgeCount(count) { error in
             if let error = error {
                 print("[Wisped] Badge update error: \(error)")
@@ -272,65 +301,12 @@ final class TaskStore: ObservableObject {
         }
     }
     
-    /// Detect task changes and post local notifications for partner actions
-    private func detectChangesAndNotify(oldTasks: [WispTask], newTasks: [WispTask]) {
-        let myID = WispedConstants.sharedDefaults.string(
-            forKey: WispedConstants.DefaultsKey.currentUserRecordName
-        ) ?? ""
-        
-        guard !myID.isEmpty else { return }
-        
-        let oldMap = Dictionary(uniqueKeysWithValues: oldTasks.map { ($0.id, $0) })
-        
-        for task in newTasks {
-            guard let oldTask = oldMap[task.id] else {
-                // New task from partner — notify
-                if task.createdBy != myID && task.status == .pending {
-                    postLocalNotification(
-                        title: "New wisp from your partner",
-                        body: task.title
-                    )
-                }
-                continue
-            }
-            
-            // Status changed
-            if oldTask.status != task.status {
-                switch task.status {
-                case .completed:
-                    if task.completedBy != myID {
-                        postLocalNotification(
-                            title: "Task completed ✓",
-                            body: "\(task.title)"
-                        )
-                    }
-                case .accepted:
-                    if task.createdBy == myID {
-                        postLocalNotification(
-                            title: "Wisp accepted",
-                            body: "\(task.title)"
-                        )
-                    }
-                case .rejected:
-                    if task.createdBy == myID {
-                        postLocalNotification(
-                            title: "Wisp declined",
-                            body: "\(task.title)"
-                        )
-                    }
-                default:
-                    break
-                }
-            }
-        }
-    }
-    
+    /// Post a visible local notification
     private func postLocalNotification(title: String, body: String) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
-        content.badge = NSNumber(value: actionNeededCount)
         
         let request = UNNotificationRequest(
             identifier: UUID().uuidString,
@@ -343,6 +319,21 @@ final class TaskStore: ObservableObject {
                 print("[Wisped] Local notification error: \(error)")
             }
         }
+    }
+    
+    // MARK: - Persist Task States (survives app termination)
+    
+    /// Save task statuses to UserDefaults so we can detect changes after app restart
+    private func persistTaskStates(_ tasks: [WispTask]) {
+        let states = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0.status.rawValue) })
+        WispedConstants.sharedDefaults.set(states, forKey: WispedConstants.DefaultsKey.knownTaskStates)
+    }
+    
+    /// Load previously known task statuses
+    private func loadPersistedTaskStates() -> [String: String] {
+        WispedConstants.sharedDefaults.dictionary(
+            forKey: WispedConstants.DefaultsKey.knownTaskStates
+        ) as? [String: String] ?? [:]
     }
 }
 

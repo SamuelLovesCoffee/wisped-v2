@@ -29,10 +29,6 @@ final class LinkingManager: NSObject, ObservableObject {
     }
     
     // MARK: - Link Flow (Owner)
-    //
-    // Strategy: Create the CKShare programmatically, save everything to CloudKit,
-    // then present the share URL via a standard UIActivityViewController.
-    // This avoids UICloudSharingController entirely.
     
     @MainActor
     func initiateLinking() async {
@@ -80,10 +76,10 @@ final class LinkingManager: NSObject, ObservableObject {
             return
         }
         
-        // Step 4: Create SharedList record + CKShare, save to CloudKit
+        // Step 4: Create SharedList + ZONE-WIDE CKShare, save to CloudKit
         let shareURL: URL
         do {
-            shareURL = try await createAndSaveShare()
+            shareURL = try await createZoneWideShare()
             print("[Wisped] Step 4 — Share URL: \(shareURL)")
         } catch {
             print("[Wisped] Step 4 FAILED: \(error)")
@@ -92,9 +88,10 @@ final class LinkingManager: NSObject, ObservableObject {
             return
         }
         
-        // Step 5: Present standard share sheet with the URL
+        // Step 5: Present standard share sheet
         print("[Wisped] Step 5 — Presenting share sheet...")
         isProcessing = false
+        linkState = .linked
         
         presentShareSheet(with: shareURL)
     }
@@ -105,7 +102,6 @@ final class LinkingManager: NSObject, ObservableObject {
         let db = CloudKitManager.shared.container.privateCloudDatabase
         let zoneID = CKRecordZone.ID(zoneName: WispedConstants.sharedZoneName, ownerName: CKCurrentUserDefaultName)
         
-        // Delete any existing zone from previous attempts
         do {
             try await db.deleteRecordZone(withID: zoneID)
             print("[Wisped] Cleaned up old zone")
@@ -118,9 +114,13 @@ final class LinkingManager: NSObject, ObservableObject {
         return try await CloudKitManager.shared.createSharedZone()
     }
     
-    // MARK: - Create Share Programmatically
+    // MARK: - Create Zone-Wide Share
+    //
+    // KEY CHANGE: Uses CKShare(recordZoneID:) instead of CKShare(rootRecord:)
+    // This shares the ENTIRE zone, so ALL records (SharedList + Tasks) are accessible
+    // to the participant. Without this, only the root record is shared.
     
-    private func createAndSaveShare() async throws -> URL {
+    private func createZoneWideShare() async throws -> URL {
         let ckManager = CloudKitManager.shared
         let zoneID = ckManager.sharedZoneID
         
@@ -128,28 +128,35 @@ final class LinkingManager: NSObject, ObservableObject {
         let listModel = SharedListModel(ownerName: "Me")
         let listRecord = listModel.toCKRecord(in: zoneID)
         
-        // Create the CKShare attached to this record
-        let share = CKShare(rootRecord: listRecord)
-        share[CKShare.SystemFieldKey.title] = "Wisped — Share the Load" as CKRecordValue
-        share.publicPermission = .readWrite // Anyone with the link can join
+        // Create ZONE-WIDE share (not record-based)
+        let share = CKShare(recordZoneID: zoneID)
         
-        // Save both record and share in one operation
-        print("[Wisped] Saving list record + share...")
+        // Customize the sharing card appearance
+        share[CKShare.SystemFieldKey.title] = "Wisped" as CKRecordValue
+        share[CKShare.SystemFieldKey.shareType] = "Share the load together" as CKRecordValue
         
-        let savedRecords = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[CKRecord], Error>) in
+        // Add app icon as thumbnail if available
+        if let iconImage = UIImage(named: "AppIcon"),
+           let imageData = iconImage.pngData() {
+            share[CKShare.SystemFieldKey.thumbnailImageData] = imageData as CKRecordValue
+        }
+        
+        share.publicPermission = .readWrite
+        
+        print("[Wisped] Saving list record + zone-wide share...")
+        
+        // Save both in one operation
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let operation = CKModifyRecordsOperation(
                 recordsToSave: [listRecord, share],
                 recordIDsToDelete: nil
             )
             operation.qualityOfService = .userInitiated
             
-            var saved: [CKRecord] = []
-            
             operation.perRecordSaveBlock = { recordID, result in
                 switch result {
-                case .success(let record):
-                    print("[Wisped] Saved: \(recordID.recordName) (\(record.recordType))")
-                    saved.append(record)
+                case .success:
+                    print("[Wisped] Saved: \(recordID.recordName) (type: \(recordID.zoneID))")
                 case .failure(let error):
                     print("[Wisped] Save FAILED: \(recordID.recordName) — \(error)")
                 }
@@ -158,7 +165,7 @@ final class LinkingManager: NSObject, ObservableObject {
             operation.modifyRecordsResultBlock = { result in
                 switch result {
                 case .success:
-                    continuation.resume(returning: saved)
+                    continuation.resume()
                 case .failure(let error):
                     continuation.resume(throwing: error)
                 }
@@ -167,7 +174,7 @@ final class LinkingManager: NSObject, ObservableObject {
             ckManager.container.privateCloudDatabase.add(operation)
         }
         
-        print("[Wisped] ✅ Saved \(savedRecords.count) records")
+        print("[Wisped] ✅ Zone-wide share created")
         
         // Persist the list record name
         WispedConstants.sharedDefaults.set(
@@ -175,17 +182,16 @@ final class LinkingManager: NSObject, ObservableObject {
             forKey: WispedConstants.DefaultsKey.sharedListRecordName
         )
         WispedConstants.sharedDefaults.set(true, forKey: WispedConstants.DefaultsKey.isLinked)
+        WispedConstants.sharedDefaults.synchronize()
         
-        // Get the share URL — this is what the partner taps to join
         guard let url = share.url else {
             throw WispedError.invalidRecord
         }
         
-        print("[Wisped] Share URL obtained: \(url)")
         return url
     }
     
-    // MARK: - Present Standard Share Sheet
+    // MARK: - Present Share Sheet
     
     @MainActor
     private func presentShareSheet(with url: URL) {
@@ -195,19 +201,26 @@ final class LinkingManager: NSObject, ObservableObject {
             return
         }
         
-        // Find topmost view controller
         var topVC = rootVC
         while let presented = topVC.presentedViewController {
             topVC = presented
         }
         
-        let text = "Join my Wisped shared list! Tap this link to connect:"
+        let text = "Let's share the load 💛 Tap the link to connect on Wisped:"
         let activityVC = UIActivityViewController(
             activityItems: [text, url],
             applicationActivities: nil
         )
         
-        // iPad popover config
+        // Exclude irrelevant share destinations
+        activityVC.excludedActivityTypes = [
+            .addToReadingList,
+            .assignToContact,
+            .print,
+            .saveToCameraRoll,
+            .openInIBooks
+        ]
+        
         if let popover = activityVC.popoverPresentationController {
             popover.sourceView = topVC.view
             popover.sourceRect = CGRect(
@@ -217,24 +230,15 @@ final class LinkingManager: NSObject, ObservableObject {
             )
         }
         
-        activityVC.completionWithItemsHandler = { [weak self] activityType, completed, _, error in
+        activityVC.completionWithItemsHandler = { activityType, completed, _, error in
             if completed {
-                print("[Wisped] Share sheet completed via: \(activityType?.rawValue ?? "unknown")")
-                DispatchQueue.main.async {
-                    self?.linkState = .linked
-                }
+                print("[Wisped] Share sent via: \(activityType?.rawValue ?? "unknown")")
             } else if let error = error {
-                print("[Wisped] Share sheet error: \(error)")
-                DispatchQueue.main.async {
-                    self?.errorMessage = "Sharing failed: \(error.localizedDescription)"
-                }
+                print("[Wisped] Share error: \(error)")
             } else {
-                print("[Wisped] Share sheet cancelled")
-                // Share was created in CloudKit already — still linked
-                DispatchQueue.main.async {
-                    self?.linkState = .linked
-                }
+                print("[Wisped] Share sheet dismissed")
             }
+            // Already linked regardless — share exists in CloudKit
         }
         
         topVC.present(activityVC, animated: true) {
@@ -279,22 +283,19 @@ final class LinkingManager: NSObject, ObservableObject {
         guard linkState == .linked else { return }
         
         do {
-            let ckManager = CloudKitManager.shared
-            guard let listRecordName = WispedConstants.sharedDefaults.string(
-                forKey: WispedConstants.DefaultsKey.sharedListRecordName
-            ) else {
-                print("[Wisped] Verify: No list record — unlinking")
-                await MainActor.run { self.linkState = .notLinked }
-                return
+            let records = try await CloudKitManager.shared.fetchRecords(
+                ofType: WispedConstants.RecordType.sharedList
+            )
+            if records.isEmpty {
+                print("[Wisped] Verify: No SharedList found — unlinking")
+                await MainActor.run { self.unlink() }
+            } else {
+                print("[Wisped] Verify: Link valid ✅ (\(records.count) list(s))")
             }
-            
-            let recordID = CKRecord.ID(recordName: listRecordName, zoneID: ckManager.sharedZoneID)
-            _ = try await ckManager.fetchRecord(withID: recordID)
-            print("[Wisped] Verify: Link valid ✅")
         } catch {
             print("[Wisped] Verify failed: \(error)")
             if let ckError = error as? CKError,
-               ckError.code == .unknownItem || ckError.code == .zoneNotFound {
+               ckError.code == .zoneNotFound {
                 await MainActor.run { self.unlink() }
             }
         }

@@ -3,6 +3,7 @@
 
 import SwiftUI
 import CloudKit
+import UserNotifications
 
 @main
 struct WispedApp: App {
@@ -51,6 +52,8 @@ struct WispedApp: App {
                     if newPhase == .active {
                         Task {
                             await taskStore.fetchTasks()
+                            // Clear badge after user sees the updated list
+                            taskStore.clearBadge()
                         }
                     }
                 }
@@ -89,15 +92,30 @@ struct WispedApp: App {
 
 // MARK: - AppDelegate with Scene Configuration
 
-class AppDelegate: NSObject, UIApplicationDelegate {
+class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         print("[Wisped] AppDelegate didFinishLaunching")
+        
+        // Register for remote notifications (CloudKit silent push)
         application.registerForRemoteNotifications()
+        
+        // Set notification delegate so we can show notifications in foreground
+        UNUserNotificationCenter.current().delegate = self
+        
         return true
+    }
+    
+    // Show notifications even when app is in foreground
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound, .badge])
     }
     
     // Provide a scene configuration that uses our custom SceneDelegate
@@ -124,22 +142,44 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         }
     }
     
-    // Remote notification handling
+    // Remote notification handling — CloudKit silent push
+    // This fires when a partner makes changes (creates/completes tasks)
     func application(
         _ application: UIApplication,
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
+        print("[Wisped] 📨 Remote notification received")
+        
         let notification = CKNotification(fromRemoteNotificationDictionary: userInfo)
+        print("[Wisped] Subscription ID: \(notification?.subscriptionID ?? "nil")")
+        
         if notification?.subscriptionID == "wisped-zone-changes" {
-            print("[Wisped] CloudKit change notification received")
+            print("[Wisped] CloudKit zone change — fetching tasks...")
             Task { @MainActor in
                 await TaskStore.shared.fetchTasks()
+                // Do NOT clear badge here — this is a background fetch
+                // Badge should persist until user opens the app
+                completionHandler(.newData)
             }
-            completionHandler(.newData)
         } else {
             completionHandler(.noData)
         }
+    }
+    
+    // Token registration feedback
+    func application(
+        _ application: UIApplication,
+        didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+    ) {
+        print("[Wisped] ✅ Registered for remote notifications (token: \(deviceToken.count) bytes)")
+    }
+    
+    func application(
+        _ application: UIApplication,
+        didFailToRegisterForRemoteNotificationsWithError error: Error
+    ) {
+        print("[Wisped] ❌ Failed to register for remote notifications: \(error)")
     }
 }
 
