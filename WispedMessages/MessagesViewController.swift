@@ -87,6 +87,9 @@ class MessagesViewController: MSMessagesAppViewController {
                     },
                     onReject: { [weak self] in
                         self?.handleReject(params: params, conversation: conversation)
+                    },
+                    onOpenApp: { [weak self] in
+                        self?.openMainApp()
                     }
                 )
             )
@@ -250,7 +253,7 @@ class MessagesViewController: MSMessagesAppViewController {
         
         if action == "accepted" {
             layout.caption = title
-            layout.subcaption = "Accepted"
+            layout.subcaption = "Accepted ✓"
         } else {
             layout.caption = title
             layout.subcaption = "Declined"
@@ -258,6 +261,8 @@ class MessagesViewController: MSMessagesAppViewController {
         
         message.layout = layout
         
+        // Keep URL as plain query items — MSMessage URLs must not use custom schemes
+        // or iOS will try to route them away from the extension
         var components = URLComponents()
         components.queryItems = [
             URLQueryItem(name: WispedConstants.MessageKey.recordName, value: recordName),
@@ -269,6 +274,15 @@ class MessagesViewController: MSMessagesAppViewController {
         message.url = components.url
         
         return message
+    }
+    
+    // MARK: - Open Main App
+    
+    private func openMainApp() {
+        guard let url = URL(string: "\(WispedConstants.urlScheme)://open") else { return }
+        self.extensionContext?.open(url) { success in
+            print("[Wisped] Extension: Open main app — \(success ? "success" : "failed")")
+        }
     }
     
     // MARK: - Helpers
@@ -364,7 +378,7 @@ struct ComposeWispView: View {
     }
 }
 
-/// Received wisp — compact row with accept/reject or status
+/// Received wisp — vertically centered with accept/reject or status
 struct ReceivedWispView: View {
     
     let taskTitle: String
@@ -372,61 +386,90 @@ struct ReceivedWispView: View {
     let isOwnWisp: Bool
     let onAccept: () -> Void
     let onReject: () -> Void
+    let onOpenApp: () -> Void
     
     @State private var isProcessing = false
     
     var body: some View {
-        HStack(spacing: 12) {
+        VStack(spacing: 16) {
+            Spacer()
+            
+            // Task title
             Text(taskTitle)
-                .font(.subheadline.weight(.medium))
-                .lineLimit(2)
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
             
-            Spacer(minLength: 4)
-            
+            // Status or action buttons
             if currentStatus == "accepted" {
                 Label("Accepted", systemImage: "checkmark.seal.fill")
-                    .font(.caption.weight(.medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundColor(.green)
+                
+                openAppButton
+                
             } else if currentStatus == "rejected" {
                 Label("Declined", systemImage: "hand.thumbsdown.fill")
-                    .font(.caption.weight(.medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundColor(.red)
+                
             } else if isOwnWisp {
-                // Sender sees "Sent" status — can't accept their own wisp
                 Label("Sent", systemImage: "paperplane.fill")
-                    .font(.caption.weight(.medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundColor(.secondary)
+                
+                openAppButton
+                
             } else if isProcessing {
                 ProgressView()
             } else {
-                Button {
-                    isProcessing = true
-                    onReject()
-                } label: {
-                    Image(systemName: "hand.thumbsdown")
-                        .font(.body.weight(.medium))
-                        .foregroundColor(.white)
-                        .frame(width: 36, height: 36)
-                        .background(Color.red.opacity(0.85))
-                        .clipShape(Circle())
+                HStack(spacing: 20) {
+                    Button {
+                        isProcessing = true
+                        onReject()
+                    } label: {
+                        Image(systemName: "hand.thumbsdown")
+                            .font(.body.weight(.medium))
+                            .foregroundColor(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.red.opacity(0.85))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    
+                    Button {
+                        isProcessing = true
+                        onAccept()
+                    } label: {
+                        Image(systemName: "hand.thumbsup")
+                            .font(.body.weight(.medium))
+                            .foregroundColor(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.green.opacity(0.85))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-                
-                Button {
-                    isProcessing = true
-                    onAccept()
-                } label: {
-                    Image(systemName: "hand.thumbsup")
-                        .font(.body.weight(.medium))
-                        .foregroundColor(.white)
-                        .frame(width: 36, height: 36)
-                        .background(Color.green.opacity(0.85))
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
             }
+            
+            Spacer()
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+    }
+    
+    private var openAppButton: some View {
+        Button {
+            onOpenApp()
+        } label: {
+            Label("Open Wisped", systemImage: "arrow.up.forward.app")
+                .font(.subheadline.weight(.medium))
+                .foregroundColor(.white)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color.accentColor)
+                .cornerRadius(20)
+        }
+        .buttonStyle(.plain)
     }
 }

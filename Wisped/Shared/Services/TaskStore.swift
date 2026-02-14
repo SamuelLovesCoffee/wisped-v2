@@ -178,6 +178,14 @@ final class TaskStore: ObservableObject {
         persistTaskStates(tasks)
     }
     
+    // MARK: - Delete Task
+    
+    func deleteTask(_ task: WispTask) async throws {
+        try await CloudKitManager.shared.deleteRecord(recordID: task.recordID)
+        tasks.removeAll { $0.id == task.id }
+        persistTaskStates(tasks)
+    }
+    
     // MARK: - Update Status by Record Name (Messages Extension)
     
     func updateTaskStatus(
@@ -237,7 +245,7 @@ final class TaskStore: ObservableObject {
     //    b. Increment the badge count
     // 4. Badge clears when user opens the app and pulls to refresh
     
-    /// Detect tasks that the partner completed since our last known state.
+    /// Detect partner completions and deletions since our last known state.
     /// Posts local notifications and updates badge count.
     private func detectPartnerCompletions(newTasks: [WispTask]) {
         let myID = WispedConstants.sharedDefaults.string(
@@ -249,15 +257,16 @@ final class TaskStore: ObservableObject {
         // Load previously known task states from UserDefaults
         let knownStates = loadPersistedTaskStates()
         
-        var newCompletionCount = 0
+        // Also load known task titles for deletion notifications
+        let knownTitles = loadPersistedTaskTitles()
         
+        var newCompletionCount = 0
+        let newTaskIDs = Set(newTasks.map { $0.id })
+        
+        // Detect completions
         for task in newTasks {
             let previousStatus = knownStates[task.id]
             
-            // Only notify if:
-            // 1. Task is now completed
-            // 2. It wasn't completed before (status changed, or we've never seen it completed)
-            // 3. It was completed by the partner, not by us
             if task.status == .completed,
                previousStatus != WispedConstants.TaskStatus.completed.rawValue,
                task.completedBy != myID,
@@ -266,7 +275,7 @@ final class TaskStore: ObservableObject {
                 newCompletionCount += 1
                 
                 postLocalNotification(
-                    title: "Task completed ✓",
+                    title: "Wisp completed ✓",
                     body: task.title
                 )
                 
@@ -274,8 +283,19 @@ final class TaskStore: ObservableObject {
             }
         }
         
+        // Detect deletions — tasks that were known but are now missing
+        for (taskID, _) in knownStates {
+            if !newTaskIDs.contains(taskID) {
+                let title = knownTitles[taskID] ?? "a task"
+                postLocalNotification(
+                    title: "Wisp removed",
+                    body: "\(title) was deleted"
+                )
+                print("[Wisped] 🔔 Wisp deleted: \(title)")
+            }
+        }
+        
         if newCompletionCount > 0 {
-            // Add to existing badge count (don't reset it)
             let currentBadge = WispedConstants.sharedDefaults.integer(
                 forKey: WispedConstants.DefaultsKey.badgeCount
             )
@@ -327,12 +347,23 @@ final class TaskStore: ObservableObject {
     private func persistTaskStates(_ tasks: [WispTask]) {
         let states = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0.status.rawValue) })
         WispedConstants.sharedDefaults.set(states, forKey: WispedConstants.DefaultsKey.knownTaskStates)
+        
+        // Also persist titles so we can show them in deletion notifications
+        let titles = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0.title) })
+        WispedConstants.sharedDefaults.set(titles, forKey: WispedConstants.DefaultsKey.knownTaskTitles)
     }
     
     /// Load previously known task statuses
     private func loadPersistedTaskStates() -> [String: String] {
         WispedConstants.sharedDefaults.dictionary(
             forKey: WispedConstants.DefaultsKey.knownTaskStates
+        ) as? [String: String] ?? [:]
+    }
+    
+    /// Load previously known task titles
+    private func loadPersistedTaskTitles() -> [String: String] {
+        WispedConstants.sharedDefaults.dictionary(
+            forKey: WispedConstants.DefaultsKey.knownTaskTitles
         ) as? [String: String] ?? [:]
     }
 }

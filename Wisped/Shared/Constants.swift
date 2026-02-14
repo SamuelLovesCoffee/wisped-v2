@@ -104,9 +104,15 @@ enum WispedConstants {
         
         /// Current badge count — persisted so background pushes can increment it
         static let badgeCount = "wisped_badgeCount"
+        
+        /// Persisted task titles — for showing names in deletion notifications
+        static let knownTaskTitles = "wisped_knownTaskTitles"
     }
     
     // MARK: - Messages Extension
+    
+    /// URL scheme for opening the main app from iMessage bubbles
+    static let urlScheme = "wisped"
     
     /// URL scheme keys encoded in MSMessage URLs for task identification
     enum MessageKey {

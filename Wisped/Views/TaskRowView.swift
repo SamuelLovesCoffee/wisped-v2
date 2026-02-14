@@ -56,6 +56,12 @@ struct TaskRowView: View {
         }
         .padding(.vertical, 4)
         .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                deleteTask()
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+            
             if task.status == .accepted || task.status == .pending {
                 Button {
                     markComplete()
@@ -151,6 +157,18 @@ struct TaskRowView: View {
                 try await taskStore.completeTask(task)
             } catch {
                 taskStore.errorMessage = "Failed to complete: \(error.localizedDescription)"
+            }
+            isProcessing = false
+        }
+    }
+    
+    private func deleteTask() {
+        isProcessing = true
+        Task {
+            do {
+                try await taskStore.deleteTask(task)
+            } catch {
+                taskStore.errorMessage = "Failed to delete: \(error.localizedDescription)"
             }
             isProcessing = false
         }

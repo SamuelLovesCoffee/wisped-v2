@@ -155,6 +155,11 @@ final class CloudKitManager {
         return try await saveRecord(record)
     }
     
+    func deleteRecord(recordID: CKRecord.ID) async throws {
+        try await activeDatabase.deleteRecord(withID: recordID)
+        print("[Wisped] Deleted record: \(recordID.recordName)")
+    }
+    
     // MARK: - Accept Share (Participant)
     //
     // For zone-wide shares, we get the zone info from the CKShare record itself.
@@ -284,6 +289,7 @@ final class CloudKitManager {
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.actualOwnerRecordName)
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.lastSeenDate)
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.knownTaskStates)
+        defaults.removeObject(forKey: WispedConstants.DefaultsKey.knownTaskTitles)
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.badgeCount)
     }
     

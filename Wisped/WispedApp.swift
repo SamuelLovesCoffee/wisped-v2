@@ -26,10 +26,18 @@ struct WispedApp: App {
                         await appState.initialize()
                     }
                 }
-                // Path 1: Handle CloudKit share URLs delivered as URLs
+                // Path 1: Handle URLs — both CloudKit share URLs and wisped:// deep links
                 .onOpenURL { url in
                     print("[Wisped] PATH 1 — onOpenURL: \(url)")
-                    acceptShareFromURL(url)
+                    if url.scheme == WispedConstants.urlScheme {
+                        // wisped:// deep link from iMessage bubble — just open the app
+                        print("[Wisped] Deep link from iMessage — opening app")
+                        Task {
+                            await taskStore.fetchTasks()
+                        }
+                    } else {
+                        acceptShareFromURL(url)
+                    }
                 }
                 // Path 2: Handle CloudKit share delivered as NSUserActivity
                 .onContinueUserActivity("com.apple.CloudKit.CKShareMetadata") { activity in
@@ -205,6 +213,15 @@ class WispedSceneDelegate: NSObject, UIWindowSceneDelegate {
         for context in URLContexts {
             let url = context.url
             print("[Wisped] PATH 6 — URL: \(url)")
+            
+            // wisped:// deep link — just open the app and refresh
+            if url.scheme == WispedConstants.urlScheme {
+                print("[Wisped] PATH 6 — Deep link, refreshing tasks")
+                Task {
+                    await TaskStore.shared.fetchTasks()
+                }
+                return
+            }
             
             let container = WispedConstants.container
             Task {
