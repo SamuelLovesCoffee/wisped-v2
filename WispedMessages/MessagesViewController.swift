@@ -6,10 +6,6 @@ import Messages
 import SwiftUI
 import CloudKit
 
-/// The iMessage app extension controller.
-/// Handles two flows:
-/// 1. Composing a new Wisp (task) to send
-/// 2. Receiving a Wisp and accepting/rejecting it
 class MessagesViewController: MSMessagesAppViewController {
     
     // MARK: - Properties
@@ -24,49 +20,68 @@ class MessagesViewController: MSMessagesAppViewController {
     
     // MARK: - Conversation Updates
     
-    /// Called when the extension becomes active or a message is selected
     override func willBecomeActive(with conversation: MSConversation) {
         super.willBecomeActive(with: conversation)
         presentView(for: conversation)
     }
     
-    /// Called when a message in the transcript is selected
     override func didSelect(_ message: MSMessage, conversation: MSConversation) {
         super.didSelect(message, conversation: conversation)
         presentView(for: conversation, selectedMessage: message)
     }
     
-    /// Called when the extension transitions between compact and expanded
     override func didTransition(to presentationStyle: MSMessagesAppPresentationStyle) {
         super.didTransition(to: presentationStyle)
+        
+        // If we ended up expanded, snap back to compact
+        if presentationStyle == .expanded {
+            requestPresentationStyle(.compact)
+            return
+        }
+        
         guard let conversation = activeConversation else { return }
         presentView(for: conversation)
+    }
+    
+    // Intercept expansion BEFORE it happens
+    override func willTransition(to presentationStyle: MSMessagesAppPresentationStyle) {
+        super.willTransition(to: presentationStyle)
+        
+        if presentationStyle == .expanded {
+            // Request compact immediately — this fights the auto-expand
+            // Note: iOS may still briefly show expanded for keyboard input
+            requestPresentationStyle(.compact)
+        }
     }
     
     // MARK: - View Presentation
     
     private func presentView(for conversation: MSConversation, selectedMessage: MSMessage? = nil) {
-        // Remove existing hosted view
         hostingController?.willMove(toParent: nil)
         hostingController?.view.removeFromSuperview()
         hostingController?.removeFromParent()
         
         let isLinked = WispedConstants.sharedDefaults.bool(forKey: WispedConstants.DefaultsKey.isLinked)
+        let currentUser = WispedConstants.sharedDefaults.string(
+            forKey: WispedConstants.DefaultsKey.currentUserRecordName
+        ) ?? ""
         
         let view: AnyView
         
         if let message = selectedMessage ?? conversation.selectedMessage,
            let url = message.url,
            let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-            // A Wisp message was tapped — show accept/reject
+            
             let params = extractMessageParams(from: components)
+            
+            // Check if this is the user's own wisp
+            let isOwnWisp = (params.createdBy == currentUser) && !currentUser.isEmpty
+            
             view = AnyView(
                 ReceivedWispView(
                     taskTitle: params.title,
-                    recordName: params.recordName,
-                    zoneName: params.zoneName,
-                    zoneOwnerName: params.zoneOwnerName,
                     currentStatus: params.action,
+                    isOwnWisp: isOwnWisp,
                     onAccept: { [weak self] in
                         self?.handleAccept(params: params, conversation: conversation)
                     },
@@ -76,24 +91,19 @@ class MessagesViewController: MSMessagesAppViewController {
                 )
             )
         } else if !isLinked {
-            // Not linked — show message directing to main app
             view = AnyView(NotLinkedView())
         } else {
-            // Compose new Wisp
             view = AnyView(
                 ComposeWispView(
-                    presentationStyle: presentationStyle,
                     onSend: { [weak self] title in
                         self?.sendWisp(title: title, conversation: conversation)
-                    },
-                    onExpand: { [weak self] in
-                        self?.requestPresentationStyle(.expanded)
                     }
                 )
             )
         }
         
         let hc = UIHostingController(rootView: view)
+        hc.view.backgroundColor = .clear
         addChild(hc)
         hc.view.translatesAutoresizingMaskIntoConstraints = false
         self.view.addSubview(hc.view)
@@ -115,27 +125,20 @@ class MessagesViewController: MSMessagesAppViewController {
         Task {
             do {
                 print("[Wisped] Extension: sending wisp '\(title)'")
-                print("[Wisped] Extension: isLinked=\(WispedConstants.sharedDefaults.bool(forKey: WispedConstants.DefaultsKey.isLinked)), isZoneOwner=\(CloudKitManager.shared.isZoneOwner)")
                 
-                // Create CloudKit task record
                 let task = try await TaskStore.shared.createTaskForPartner(title: title)
-                
-                // Build the iMessage
                 let message = composeMessage(for: task, action: "created")
                 
-                // Insert into conversation
                 try await conversation.insert(message)
                 
-                // Dismiss to compact
                 await MainActor.run {
-                    self.requestPresentationStyle(.compact)
+                    self.dismiss()
                 }
                 
                 print("[Wisped] Extension: wisp sent ✅")
                 
             } catch {
                 print("[Wisped] Extension: Failed to create task: \(error)")
-                // Fallback: queue locally for later sync
                 queueOfflineTask(title: title)
             }
         }
@@ -174,9 +177,6 @@ class MessagesViewController: MSMessagesAppViewController {
             return
         }
         
-        print("[Wisped] Extension: updating task \(recordName) to \(action), zone: \(zoneName), owner: \(zoneOwnerName)")
-        print("[Wisped] Extension: isZoneOwner=\(CloudKitManager.shared.isZoneOwner), localZoneOwner=\(CloudKitManager.shared.sharedZoneID.ownerName)")
-        
         Task {
             do {
                 try await TaskStore.shared.updateTaskStatus(
@@ -186,7 +186,6 @@ class MessagesViewController: MSMessagesAppViewController {
                     newStatus: newStatus
                 )
                 
-                // Send reply message showing updated status
                 let message = composeReplyMessage(
                     title: params.title,
                     recordName: recordName,
@@ -198,10 +197,10 @@ class MessagesViewController: MSMessagesAppViewController {
                 try await conversation.insert(message)
                 
                 await MainActor.run {
-                    self.requestPresentationStyle(.compact)
+                    self.dismiss()
                 }
                 
-                print("[Wisped] Extension: task updated ✅")
+                print("[Wisped] Extension: task \(action) ✅")
                 
             } catch {
                 print("[Wisped] Extension: Failed to update task: \(error)")
@@ -215,25 +214,26 @@ class MessagesViewController: MSMessagesAppViewController {
         let message = MSMessage()
         let layout = MSMessageTemplateLayout()
         
-        layout.caption = "📋 Wisp: \(task.title)"
+        layout.caption = task.title
         layout.subcaption = "Tap to respond"
         
         message.layout = layout
         
-        // IMPORTANT: Use the ACTUAL owner record name, not __defaultOwner__
-        // This ensures the receiver can correctly identify the zone in their shared database
         let ckManager = CloudKitManager.shared
+        let currentUser = WispedConstants.sharedDefaults.string(
+            forKey: WispedConstants.DefaultsKey.currentUserRecordName
+        ) ?? ""
+        
         var components = URLComponents()
         components.queryItems = [
             URLQueryItem(name: WispedConstants.MessageKey.recordName, value: task.id),
             URLQueryItem(name: WispedConstants.MessageKey.zoneName, value: ckManager.sharedZoneID.zoneName),
             URLQueryItem(name: WispedConstants.MessageKey.zoneOwnerName, value: ckManager.actualOwnerRecordName),
             URLQueryItem(name: WispedConstants.MessageKey.taskTitle, value: task.title),
-            URLQueryItem(name: WispedConstants.MessageKey.action, value: action)
+            URLQueryItem(name: WispedConstants.MessageKey.action, value: action),
+            URLQueryItem(name: WispedConstants.MessageKey.createdBy, value: currentUser)
         ]
         message.url = components.url
-        
-        print("[Wisped] Composed message — record: \(task.id), zoneOwner: \(ckManager.actualOwnerRecordName)")
         
         return message
     }
@@ -248,9 +248,13 @@ class MessagesViewController: MSMessagesAppViewController {
         let message = MSMessage()
         let layout = MSMessageTemplateLayout()
         
-        let emoji = action == "accepted" ? "✅" : "❌"
-        layout.caption = "\(emoji) \(title)"
-        layout.subcaption = action == "accepted" ? "Accepted" : "Declined"
+        if action == "accepted" {
+            layout.caption = title
+            layout.subcaption = "Accepted"
+        } else {
+            layout.caption = title
+            layout.subcaption = "Declined"
+        }
         
         message.layout = layout
         
@@ -275,6 +279,7 @@ class MessagesViewController: MSMessagesAppViewController {
         var zoneOwnerName: String?
         var title: String
         var action: String?
+        var createdBy: String?
     }
     
     private func extractMessageParams(from components: URLComponents) -> MessageParams {
@@ -284,7 +289,8 @@ class MessagesViewController: MSMessagesAppViewController {
             zoneName: items.first(where: { $0.name == WispedConstants.MessageKey.zoneName })?.value,
             zoneOwnerName: items.first(where: { $0.name == WispedConstants.MessageKey.zoneOwnerName })?.value,
             title: items.first(where: { $0.name == WispedConstants.MessageKey.taskTitle })?.value ?? "Task",
-            action: items.first(where: { $0.name == WispedConstants.MessageKey.action })?.value
+            action: items.first(where: { $0.name == WispedConstants.MessageKey.action })?.value,
+            createdBy: items.first(where: { $0.name == WispedConstants.MessageKey.createdBy })?.value
         )
     }
     
@@ -300,9 +306,8 @@ class MessagesViewController: MSMessagesAppViewController {
     }
 }
 
-// MARK: - SwiftUI Views for Messages Extension
+// MARK: - SwiftUI Views
 
-/// Shown when the user is not yet linked with a partner
 struct NotLinkedView: View {
     var body: some View {
         VStack(spacing: 12) {
@@ -319,122 +324,109 @@ struct NotLinkedView: View {
     }
 }
 
-/// Compose a new Wisp to send
+/// Compose — always compact single-line
 struct ComposeWispView: View {
     
-    let presentationStyle: MSMessagesAppPresentationStyle
     let onSend: (String) -> Void
-    let onExpand: () -> Void
     
     @State private var taskTitle = ""
     @State private var isSending = false
     
     var body: some View {
-        VStack(spacing: 12) {
-            if presentationStyle == .compact {
-                // Compact: simple one-line input
-                HStack(spacing: 8) {
-                    TextField("Send a wisp…", text: $taskTitle)
-                        .textFieldStyle(.roundedBorder)
-                        .onTapGesture {
-                            onExpand()
-                        }
-                    
-                    Button {
-                        send()
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.title2)
-                    }
-                    .disabled(taskTitle.trimmingCharacters(in: .whitespaces).isEmpty || isSending)
-                }
-                .padding()
-            } else {
-                // Expanded: more room for input
-                VStack(spacing: 16) {
-                    Text("Send a Wisp")
-                        .font(.headline)
-                    
-                    TextField("What needs doing?", text: $taskTitle, axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
-                        .lineLimit(3)
-                    
-                    Button {
-                        send()
-                    } label: {
-                        HStack {
-                            if isSending {
-                                ProgressView()
-                                    .tint(.white)
-                            }
-                            Text("Send Wisp")
-                                .font(.headline)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(taskTitle.trimmingCharacters(in: .whitespaces).isEmpty || isSending)
-                }
-                .padding()
+        HStack(spacing: 8) {
+            TextField("Send a wisp…", text: $taskTitle)
+                .textFieldStyle(.roundedBorder)
+                .submitLabel(.send)
+                .onSubmit { send() }
+            
+            Button {
+                send()
+            } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.title2)
+                    .foregroundColor(canSend ? .accentColor : .gray)
             }
+            .disabled(!canSend)
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+    
+    private var canSend: Bool {
+        !taskTitle.trimmingCharacters(in: .whitespaces).isEmpty && !isSending
     }
     
     private func send() {
         let title = taskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return }
+        guard !title.isEmpty, !isSending else { return }
         isSending = true
         onSend(title)
     }
 }
 
-/// Shown when a received Wisp message is tapped in the transcript
+/// Received wisp — compact row with accept/reject or status
 struct ReceivedWispView: View {
     
     let taskTitle: String
-    let recordName: String?
-    let zoneName: String?
-    let zoneOwnerName: String?
     let currentStatus: String?
+    let isOwnWisp: Bool
     let onAccept: () -> Void
     let onReject: () -> Void
     
+    @State private var isProcessing = false
+    
     var body: some View {
-        VStack(spacing: 16) {
-            // Task title
+        HStack(spacing: 12) {
             Text(taskTitle)
-                .font(.headline)
-                .multilineTextAlignment(.center)
+                .font(.subheadline.weight(.medium))
+                .lineLimit(2)
+            
+            Spacer(minLength: 4)
             
             if currentStatus == "accepted" {
-                Label("Accepted", systemImage: "checkmark.circle.fill")
-                    .font(.subheadline)
+                Label("Accepted", systemImage: "checkmark.seal.fill")
+                    .font(.caption.weight(.medium))
                     .foregroundColor(.green)
             } else if currentStatus == "rejected" {
-                Label("Declined", systemImage: "xmark.circle.fill")
-                    .font(.subheadline)
+                Label("Declined", systemImage: "hand.thumbsdown.fill")
+                    .font(.caption.weight(.medium))
                     .foregroundColor(.red)
+            } else if isOwnWisp {
+                // Sender sees "Sent" status — can't accept their own wisp
+                Label("Sent", systemImage: "paperplane.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.secondary)
+            } else if isProcessing {
+                ProgressView()
             } else {
-                // Show accept/reject buttons
-                HStack(spacing: 16) {
-                    Button(action: onReject) {
-                        Label("Decline", systemImage: "xmark")
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.bordered)
-                    
-                    Button(action: onAccept) {
-                        Label("Accept", systemImage: "checkmark")
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.borderedProminent)
+                Button {
+                    isProcessing = true
+                    onReject()
+                } label: {
+                    Image(systemName: "hand.thumbsdown")
+                        .font(.body.weight(.medium))
+                        .foregroundColor(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Color.red.opacity(0.85))
+                        .clipShape(Circle())
                 }
+                .buttonStyle(.plain)
+                
+                Button {
+                    isProcessing = true
+                    onAccept()
+                } label: {
+                    Image(systemName: "hand.thumbsup")
+                        .font(.body.weight(.medium))
+                        .foregroundColor(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Color.green.opacity(0.85))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
             }
         }
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
     }
 }

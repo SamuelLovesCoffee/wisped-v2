@@ -11,8 +11,16 @@ struct TaskRowView: View {
     
     var body: some View {
         HStack(spacing: 12) {
-            // Status indicator
-            statusIcon
+            // Tappable status icon — tap to complete
+            Button {
+                if task.status == .pending || task.status == .accepted {
+                    markComplete()
+                }
+            } label: {
+                statusIcon
+            }
+            .buttonStyle(.plain)
+            .disabled(task.status == .completed || task.status == .rejected || isProcessing)
             
             // Task content
             VStack(alignment: .leading, spacing: 4) {
@@ -22,7 +30,6 @@ struct TaskRowView: View {
                     .foregroundColor(task.status == .completed ? .secondary : .primary)
                 
                 HStack(spacing: 8) {
-                    // Who created it
                     Label(
                         task.isCreatedByMe ? "You sent" : "Partner sent",
                         systemImage: task.isCreatedByMe ? "arrow.up.circle" : "arrow.down.circle"
@@ -30,7 +37,6 @@ struct TaskRowView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
                     
-                    // Status badge
                     Text(task.statusLabel)
                         .font(.caption2.bold())
                         .foregroundColor(statusColor)
@@ -43,7 +49,6 @@ struct TaskRowView: View {
             
             Spacer()
             
-            // Processing indicator
             if isProcessing {
                 ProgressView()
                     .controlSize(.small)
@@ -79,28 +84,29 @@ struct TaskRowView: View {
         }
     }
     
-    // MARK: - Status Visuals
+    // MARK: - Status Icon (tappable for completion)
     
     @ViewBuilder
     private var statusIcon: some View {
-        switch task.status {
-        case .pending:
-            Image(systemName: "circle.dotted")
-                .font(.title3)
-                .foregroundColor(.orange)
-        case .accepted:
-            Image(systemName: "circle")
-                .font(.title3)
-                .foregroundColor(.blue)
-        case .completed:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.title3)
-                .foregroundColor(.green)
-        case .rejected:
-            Image(systemName: "xmark.circle")
-                .font(.title3)
-                .foregroundColor(.secondary)
+        Group {
+            switch task.status {
+            case .pending:
+                Image(systemName: "circle")
+                    .foregroundColor(.orange)
+            case .accepted:
+                Image(systemName: "circle")
+                    .foregroundColor(.blue)
+            case .completed:
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundColor(.green)
+            case .rejected:
+                Image(systemName: "minus.circle")
+                    .foregroundColor(.secondary)
+            }
         }
+        .font(.title3)
+        .contentTransition(.symbolEffect(.replace))
+        .animation(.easeInOut(duration: 0.3), value: task.status)
     }
     
     private var statusColor: Color {

@@ -106,5 +106,6 @@ enum WispedConstants {
         static let zoneOwnerName = "zoneOwnerName"
         static let taskTitle = "title"
         static let action = "action" // "created", "accepted", "rejected"
+        static let createdBy = "createdBy" // Creator's record name — used to prevent self-accept
     }
 }

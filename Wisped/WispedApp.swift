@@ -12,6 +12,7 @@ struct WispedApp: App {
     @StateObject private var appState = AppState.shared
     @StateObject private var linkingManager = LinkingManager.shared
     @StateObject private var taskStore = TaskStore.shared
+    @Environment(\.scenePhase) private var scenePhase
     
     var body: some Scene {
         WindowGroup {
@@ -43,6 +44,14 @@ struct WispedApp: App {
                     if let url = activity.webpageURL {
                         print("[Wisped] PATH 3 — URL: \(url)")
                         acceptShareFromURL(url)
+                    }
+                }
+                // Refresh tasks and update badge when app comes to foreground
+                .onChange(of: scenePhase) { _, newPhase in
+                    if newPhase == .active {
+                        Task {
+                            await taskStore.fetchTasks()
+                        }
                     }
                 }
         }

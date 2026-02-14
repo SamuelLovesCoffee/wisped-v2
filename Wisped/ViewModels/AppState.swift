@@ -4,28 +4,22 @@
 import Foundation
 import CloudKit
 import Combine
+import UserNotifications
+import UIKit
 
-/// Tracks the global state of the app: iCloud availability, linking status, user identity.
 @MainActor
 final class AppState: ObservableObject {
     
     static let shared = AppState()
     
-    // MARK: - Published
-    
     @Published var iCloudAvailable: Bool = false
     @Published var isInitialized: Bool = false
     @Published var iCloudError: String?
     
-    // MARK: - Init
-    
     private init() {}
     
-    // MARK: - Initialization
-    
-    /// Run on app launch: check iCloud, fetch user identity, verify link status, load tasks
     func initialize() async {
-        // 1. Check iCloud account status
+        // 1. Check iCloud
         do {
             let status = try await CloudKitManager.shared.checkAccountStatus()
             
@@ -65,22 +59,33 @@ final class AppState: ObservableObject {
             print("[Wisped] Failed to fetch user record name: \(error)")
         }
         
-        // 3. Verify link status (is the shared zone still accessible?)
+        // 3. Request notification permissions
+        await requestNotificationPermissions()
+        
+        // 4. Verify link status
         await LinkingManager.shared.verifyLinkStatus()
         
-        // 4. If linked, fetch tasks
+        // 5. If linked, fetch tasks and subscribe
         if LinkingManager.shared.linkState == .linked {
             await TaskStore.shared.fetchTasks()
             
-            // 5. Subscribe to changes
             do {
                 try await CloudKitManager.shared.subscribeToChanges()
             } catch {
                 print("[Wisped] Failed to subscribe to changes: \(error)")
-                // Non-fatal — app still works, just won't get push updates
             }
         }
         
         isInitialized = true
+    }
+    
+    private func requestNotificationPermissions() async {
+        let center = UNUserNotificationCenter.current()
+        do {
+            let granted = try await center.requestAuthorization(options: [.alert, .sound, .badge])
+            print("[Wisped] Notification permission: \(granted ? "granted" : "denied")")
+        } catch {
+            print("[Wisped] Notification permission error: \(error)")
+        }
     }
 }
