@@ -12,26 +12,28 @@ struct LinkingView: View {
             Spacer()
             
             // App icon / illustration placeholder
-            Image(systemName: "paperplane.circle.fill")
-                .font(.system(size: 80))
-                .foregroundStyle(.tint)
+            Image("LinkPageIcon")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 100, height: 100)
+                .cornerRadius(22)
             
             VStack(spacing: 12) {
                 Text("Wisped")
                     .font(.largeTitle.bold())
                 
-                Text("Share the load together")
+                Text("Turn conversations into shared tasks")
                     .font(.title3)
                     .foregroundColor(.secondary)
             }
             
             VStack(spacing: 8) {
-                Text("Link with your partner to start sharing tasks.")
+                Text("Link with your partner to start sharing.")
                     .font(.body)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
                 
-                Text("An invite will be sent via Messages.")
+                Text("Sent an invite via Messages or AirDrop.")
                     .font(.callout)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)

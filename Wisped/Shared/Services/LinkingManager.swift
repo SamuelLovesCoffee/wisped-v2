@@ -133,7 +133,7 @@ final class LinkingManager: NSObject, ObservableObject {
         
         // Customize the sharing card appearance
         share[CKShare.SystemFieldKey.title] = "Wisped" as CKRecordValue
-        share[CKShare.SystemFieldKey.shareType] = "Share the load together" as CKRecordValue
+        share[CKShare.SystemFieldKey.shareType] = "Turn conversations into shared tasks" as CKRecordValue
         
         // Add app icon as thumbnail if available
         if let iconImage = UIImage(named: "AppIcon"),
@@ -206,7 +206,7 @@ final class LinkingManager: NSObject, ObservableObject {
             topVC = presented
         }
         
-        let text = "Let's share the load 💛 Tap the link to connect on Wisped:"
+        let text = "I've created a Wisp list 💛 Tap the link to connect with me:"
         let activityVC = UIActivityViewController(
             activityItems: [text, url],
             applicationActivities: nil
