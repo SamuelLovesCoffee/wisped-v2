@@ -1,6 +1,7 @@
 // TaskStore.swift
 // Shared between Wisped App and Messages Extension
 // Target Membership: WispedApp, WispedMessages
+// v1.1 — Reinstate, undo toast, accept/reject/complete notifications, photo attachments
 
 import Foundation
 import CloudKit
@@ -18,6 +19,10 @@ final class TaskStore: ObservableObject {
     @Published var tasks: [WispTask] = []
     @Published var isLoading: Bool = false
     @Published var errorMessage: String?
+    
+    // Undo support
+    @Published var lastCompletedTask: WispTask?
+    @Published var showUndoToast: Bool = false
     
     // MARK: - Computed
     
@@ -69,12 +74,8 @@ final class TaskStore: ObservableObject {
             let newTasks = records.compactMap { WispTask(from: $0) }
                 .sorted { $0.createdAt > $1.createdAt }
             
-            // Detect partner completions and notify
-            detectPartnerCompletions(newTasks: newTasks)
-            
+            detectPartnerChanges(newTasks: newTasks)
             self.tasks = newTasks
-            
-            // Persist known task states to survive app termination
             persistTaskStates(newTasks)
             
         } catch {
@@ -88,7 +89,7 @@ final class TaskStore: ObservableObject {
     // MARK: - Create Task
     
     @discardableResult
-    func createTask(title: String, assignedTo: String) async throws -> WispTask {
+    func createTask(title: String, assignedTo: String, photoURL: URL? = nil) async throws -> WispTask {
         let ckManager = CloudKitManager.shared
         let currentUser = try await ckManager.fetchCurrentUserRecordName()
         
@@ -102,11 +103,12 @@ final class TaskStore: ObservableObject {
             title: title,
             createdBy: currentUser,
             assignedTo: assignedTo,
-            listRef: listRef
+            listRef: listRef,
+            photoFileURL: photoURL
         )
         
         let record = task.toCKRecord()
-        print("[Wisped] Creating task '\(title)' — zone: \(record.recordID.zoneID.zoneName), owner: \(record.recordID.zoneID.ownerName), DB: \(ckManager.isZoneOwner ? "private" : "shared")")
+        print("[Wisped] Creating task '\(title)'\(photoURL != nil ? " with photo" : "") — zone: \(record.recordID.zoneID.zoneName), owner: \(record.recordID.zoneID.ownerName), DB: \(ckManager.isZoneOwner ? "private" : "shared")")
         
         let savedRecord = try await ckManager.saveRecord(record)
         
@@ -115,15 +117,15 @@ final class TaskStore: ObservableObject {
         }
         
         self.tasks.insert(savedTask, at: 0)
-        print("[Wisped] Task created ✅: \(savedTask.id)")
+        print("[Wisped] Task created ✅: \(savedTask.id)\(savedTask.hasPhoto ? " (with photo)" : "")")
         
         return savedTask
     }
     
     @discardableResult
-    func createTaskForPartner(title: String) async throws -> WispTask {
+    func createTaskForPartner(title: String, photoURL: URL? = nil) async throws -> WispTask {
         _ = try await CloudKitManager.shared.fetchCurrentUserRecordName()
-        return try await createTask(title: title, assignedTo: "partner")
+        return try await createTask(title: title, assignedTo: "partner", photoURL: photoURL)
     }
     
     // MARK: - Update Status
@@ -154,9 +156,49 @@ final class TaskStore: ObservableObject {
         if let updatedTask = WispTask(from: updatedRecord),
            let index = tasks.firstIndex(where: { $0.id == task.id }) {
             tasks[index] = updatedTask
+            
+            lastCompletedTask = task
+            showUndoToast = true
+            
+            Task {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                await MainActor.run {
+                    if self.lastCompletedTask?.id == task.id {
+                        self.showUndoToast = false
+                        self.lastCompletedTask = nil
+                    }
+                }
+            }
         }
         
         persistTaskStates(tasks)
+    }
+    
+    // MARK: - Reinstate Task (undo completion)
+    
+    func reinstateTask(_ task: WispTask) async throws {
+        let fields: [String: CKRecordValue?] = [
+            WispedConstants.TaskField.status: WispedConstants.TaskStatus.accepted.rawValue as CKRecordValue,
+            WispedConstants.TaskField.updatedAt: Date() as CKRecordValue,
+            WispedConstants.TaskField.completedBy: nil,
+            WispedConstants.TaskField.completedAt: nil
+        ]
+        
+        let updatedRecord = try await CloudKitManager.shared.updateRecord(
+            recordID: task.recordID,
+            fields: fields
+        )
+        
+        if let updatedTask = WispTask(from: updatedRecord),
+           let index = tasks.firstIndex(where: { $0.id == task.id }) {
+            tasks[index] = updatedTask
+        }
+        
+        showUndoToast = false
+        lastCompletedTask = nil
+        
+        persistTaskStates(tasks)
+        print("[Wisped] Task reinstated ✅: \(task.title)")
     }
     
     private func updateTaskStatus(_ task: WispTask, newStatus: WispedConstants.TaskStatus) async throws {
@@ -236,83 +278,83 @@ final class TaskStore: ObservableObject {
     }
     
     // MARK: - Notification & Badge System
-    //
-    // How it works:
-    // 1. We persist each task's status in UserDefaults (survives app termination)
-    // 2. On each fetch, we compare new statuses against persisted ones
-    // 3. If a task was completed by the PARTNER since last fetch, we:
-    //    a. Post a local notification (visible even when app is in background)
-    //    b. Increment the badge count
-    // 4. Badge clears when user opens the app and pulls to refresh
     
-    /// Detect partner completions and deletions since our last known state.
-    /// Posts local notifications and updates badge count.
-    private func detectPartnerCompletions(newTasks: [WispTask]) {
+    private func detectPartnerChanges(newTasks: [WispTask]) {
         let myID = WispedConstants.sharedDefaults.string(
             forKey: WispedConstants.DefaultsKey.currentUserRecordName
         ) ?? ""
         
         guard !myID.isEmpty else { return }
         
-        // Load previously known task states from UserDefaults
         let knownStates = loadPersistedTaskStates()
-        
-        // Also load known task titles for deletion notifications
         let knownTitles = loadPersistedTaskTitles()
         
-        var newCompletionCount = 0
+        var badgeIncrement = 0
         let newTaskIDs = Set(newTasks.map { $0.id })
         
-        // Detect completions
         for task in newTasks {
             let previousStatus = knownStates[task.id]
+            
+            guard let previousStatus = previousStatus else { continue }
+            guard previousStatus != task.status.rawValue else { continue }
+            
+            if task.status == .accepted,
+               previousStatus == WispedConstants.TaskStatus.pending.rawValue,
+               task.createdBy == myID {
+                
+                let title = localizedOrFallback("notification.wisp_accepted", fallback: "Wisp accepted ✓")
+                postLocalNotification(title: title, body: task.title)
+                badgeIncrement += 1
+                print("[Wisped] 🔔 Partner accepted: \(task.title)")
+            }
+            
+            if task.status == .rejected,
+               previousStatus == WispedConstants.TaskStatus.pending.rawValue,
+               task.createdBy == myID {
+                
+                let title = localizedOrFallback("notification.wisp_rejected", fallback: "Wisp declined")
+                postLocalNotification(title: title, body: task.title)
+                badgeIncrement += 1
+                print("[Wisped] 🔔 Partner rejected: \(task.title)")
+            }
             
             if task.status == .completed,
                previousStatus != WispedConstants.TaskStatus.completed.rawValue,
                task.completedBy != myID,
                task.completedBy != nil {
                 
-                newCompletionCount += 1
-                
-                postLocalNotification(
-                    title: "Wisp completed ✓",
-                    body: task.title
-                )
-                
+                let title = localizedOrFallback("notification.wisp_completed", fallback: "Wisp completed ✓")
+                postLocalNotification(title: title, body: task.title)
+                badgeIncrement += 1
                 print("[Wisped] 🔔 Partner completed: \(task.title)")
             }
         }
         
-        // Detect deletions — tasks that were known but are now missing
         for (taskID, _) in knownStates {
             if !newTaskIDs.contains(taskID) {
-                let title = knownTitles[taskID] ?? "a task"
-                postLocalNotification(
-                    title: "Wisp removed",
-                    body: "\(title) was deleted"
-                )
-                print("[Wisped] 🔔 Wisp deleted: \(title)")
+                let taskTitle = knownTitles[taskID] ?? "a task"
+                let title = localizedOrFallback("notification.wisp_removed", fallback: "Wisp removed")
+                postLocalNotification(title: title, body: "\(taskTitle) was deleted")
+                print("[Wisped] 🔔 Wisp deleted: \(taskTitle)")
             }
         }
         
-        if newCompletionCount > 0 {
+        if badgeIncrement > 0 {
             let currentBadge = WispedConstants.sharedDefaults.integer(
                 forKey: WispedConstants.DefaultsKey.badgeCount
             )
-            let newBadge = currentBadge + newCompletionCount
+            let newBadge = currentBadge + badgeIncrement
             WispedConstants.sharedDefaults.set(newBadge, forKey: WispedConstants.DefaultsKey.badgeCount)
             updateBadge(count: newBadge)
             print("[Wisped] Badge updated: \(currentBadge) → \(newBadge)")
         }
     }
     
-    /// Clear the badge — call when the user has seen the task list
     func clearBadge() {
         WispedConstants.sharedDefaults.set(0, forKey: WispedConstants.DefaultsKey.badgeCount)
         updateBadge(count: 0)
     }
     
-    /// Set the app icon badge count
     private func updateBadge(count: Int) {
         UNUserNotificationCenter.current().setBadgeCount(count) { error in
             if let error = error {
@@ -321,7 +363,11 @@ final class TaskStore: ObservableObject {
         }
     }
     
-    /// Post a visible local notification
+    private func localizedOrFallback(_ key: String, fallback: String) -> String {
+        let localized = NSLocalizedString(key, comment: "")
+        return (localized == key) ? fallback : localized
+    }
+    
     private func postLocalNotification(title: String, body: String) {
         let content = UNMutableNotificationContent()
         content.title = title
@@ -331,7 +377,7 @@ final class TaskStore: ObservableObject {
         let request = UNNotificationRequest(
             identifier: UUID().uuidString,
             content: content,
-            trigger: nil // Deliver immediately
+            trigger: nil
         )
         
         UNUserNotificationCenter.current().add(request) { error in
@@ -341,26 +387,22 @@ final class TaskStore: ObservableObject {
         }
     }
     
-    // MARK: - Persist Task States (survives app termination)
+    // MARK: - Persist Task States
     
-    /// Save task statuses to UserDefaults so we can detect changes after app restart
     private func persistTaskStates(_ tasks: [WispTask]) {
         let states = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0.status.rawValue) })
         WispedConstants.sharedDefaults.set(states, forKey: WispedConstants.DefaultsKey.knownTaskStates)
         
-        // Also persist titles so we can show them in deletion notifications
         let titles = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0.title) })
         WispedConstants.sharedDefaults.set(titles, forKey: WispedConstants.DefaultsKey.knownTaskTitles)
     }
     
-    /// Load previously known task statuses
     private func loadPersistedTaskStates() -> [String: String] {
         WispedConstants.sharedDefaults.dictionary(
             forKey: WispedConstants.DefaultsKey.knownTaskStates
         ) as? [String: String] ?? [:]
     }
     
-    /// Load previously known task titles
     private func loadPersistedTaskTitles() -> [String: String] {
         WispedConstants.sharedDefaults.dictionary(
             forKey: WispedConstants.DefaultsKey.knownTaskTitles
@@ -377,9 +419,9 @@ enum WispedError: LocalizedError {
     
     var errorDescription: String? {
         switch self {
-        case .notLinked: return "You need to link with a partner first."
-        case .invalidRecord: return "Invalid task data received."
-        case .noCurrentUser: return "Could not identify current user."
+        case .notLinked: return NSLocalizedString("error.not_linked", comment: "You need to link with a partner first.")
+        case .invalidRecord: return NSLocalizedString("error.invalid_record", comment: "Invalid task data received.")
+        case .noCurrentUser: return NSLocalizedString("error.no_user", comment: "Could not identify current user.")
         }
     }
 }

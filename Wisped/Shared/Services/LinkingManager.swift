@@ -133,7 +133,7 @@ final class LinkingManager: NSObject, ObservableObject {
         
         // Customize the sharing card appearance
         share[CKShare.SystemFieldKey.title] = "Wisped" as CKRecordValue
-        share[CKShare.SystemFieldKey.shareType] = "Turn conversations into shared tasks" as CKRecordValue
+        share[CKShare.SystemFieldKey.shareType] = "Turn your messages into shared to-dos" as CKRecordValue
         
         // Add app icon as thumbnail if available
         if let iconImage = UIImage(named: "AppIcon"),

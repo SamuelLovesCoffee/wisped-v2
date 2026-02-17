@@ -7,6 +7,10 @@ import CloudKit
 
 enum WispedConstants {
     
+    // MARK: - App Version
+    
+    static let appVersion = "1.1.0"
+    
     // MARK: - CloudKit
     
     /// CloudKit container identifier — must match the container configured in Xcode capabilities
@@ -44,6 +48,7 @@ enum WispedConstants {
         static let updatedAt = "updatedAt"
         static let completedBy = "completedBy"
         static let completedAt = "completedAt"
+        static let photoAsset = "photoAsset"
     }
     
     // MARK: - Task Status Values
@@ -107,6 +112,9 @@ enum WispedConstants {
         
         /// Persisted task titles — for showing names in deletion notifications
         static let knownTaskTitles = "wisped_knownTaskTitles"
+        
+        /// Prefix for caching transcript bubble status in UserDefaults
+        static let bubbleStatusPrefix = "wisped_bubble_"
     }
     
     // MARK: - Messages Extension

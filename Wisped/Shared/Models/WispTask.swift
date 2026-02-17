@@ -41,6 +41,12 @@ struct WispTask: Identifiable, Equatable {
     /// When the task was completed (nil if not completed)
     var completedAt: Date?
     
+    /// Local file URL of the attached photo (downloaded from CKAsset), nil if no attachment
+    var photoFileURL: URL?
+    
+    /// Whether this task has a photo attachment
+    var hasPhoto: Bool { photoFileURL != nil }
+    
     // MARK: - CloudKit Conversion
     
     /// The CKRecord.ID for this task, scoped to the shared zone
@@ -72,6 +78,13 @@ struct WispTask: Identifiable, Equatable {
         self.updatedAt = record[WispedConstants.TaskField.updatedAt] as? Date ?? record.modificationDate ?? Date()
         self.completedBy = record[WispedConstants.TaskField.completedBy] as? String
         self.completedAt = record[WispedConstants.TaskField.completedAt] as? Date
+        
+        // Read photo asset — CKAsset provides a local fileURL after download
+        if let asset = record[WispedConstants.TaskField.photoAsset] as? CKAsset {
+            self.photoFileURL = asset.fileURL
+        } else {
+            self.photoFileURL = nil
+        }
     }
     
     /// Create a new WispTask locally before saving to CloudKit
@@ -80,7 +93,8 @@ struct WispTask: Identifiable, Equatable {
         title: String,
         createdBy: String,
         assignedTo: String,
-        listRef: String
+        listRef: String,
+        photoFileURL: URL? = nil
     ) {
         self.id = id
         self.title = title
@@ -92,11 +106,11 @@ struct WispTask: Identifiable, Equatable {
         self.updatedAt = Date()
         self.completedBy = nil
         self.completedAt = nil
+        self.photoFileURL = photoFileURL
     }
     
     /// Convert to a CKRecord for saving to CloudKit.
     /// With zone-wide sharing, all records in the zone are automatically shared.
-    /// No parent reference needed (parent references are for hierarchical/record-based sharing only).
     func toCKRecord() -> CKRecord {
         let record = CKRecord(recordType: WispedConstants.RecordType.task, recordID: recordID)
         record[WispedConstants.TaskField.title] = title
@@ -108,6 +122,12 @@ struct WispTask: Identifiable, Equatable {
         record[WispedConstants.TaskField.updatedAt] = updatedAt
         record[WispedConstants.TaskField.completedBy] = completedBy
         record[WispedConstants.TaskField.completedAt] = completedAt
+        
+        // Attach photo as CKAsset if present
+        if let photoURL = photoFileURL {
+            record[WispedConstants.TaskField.photoAsset] = CKAsset(fileURL: photoURL)
+        }
+        
         return record
     }
     
@@ -133,5 +153,17 @@ struct WispTask: Identifiable, Equatable {
         case .rejected: return "Declined"
         case .completed: return "Done"
         }
+    }
+    
+    // MARK: - Equatable (ignore photoFileURL since it changes between fetches)
+    
+    static func == (lhs: WispTask, rhs: WispTask) -> Bool {
+        lhs.id == rhs.id &&
+        lhs.title == rhs.title &&
+        lhs.status == rhs.status &&
+        lhs.createdBy == rhs.createdBy &&
+        lhs.assignedTo == rhs.assignedTo &&
+        lhs.completedBy == rhs.completedBy &&
+        lhs.completedAt == rhs.completedAt
     }
 }

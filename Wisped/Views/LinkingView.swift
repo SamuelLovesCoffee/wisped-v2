@@ -1,5 +1,6 @@
 // LinkingView.swift
 // Target Membership: WispedApp
+// v1.1 — Localized
 
 import SwiftUI
 
@@ -11,7 +12,6 @@ struct LinkingView: View {
         VStack(spacing: 32) {
             Spacer()
             
-            // App icon / illustration placeholder
             Image("LinkPageIcon")
                 .resizable()
                 .scaledToFit()
@@ -19,21 +19,21 @@ struct LinkingView: View {
                 .cornerRadius(22)
             
             VStack(spacing: 12) {
-                Text("Wisped")
+                Text(NSLocalizedString("linking.title", comment: "Wisped"))
                     .font(.largeTitle.bold())
                 
-                Text("Turn conversations into shared tasks")
+                Text(NSLocalizedString("linking.subtitle", comment: "Turn your messages into shared to-dos"))
                     .font(.title3)
                     .foregroundColor(.secondary)
             }
             
             VStack(spacing: 8) {
-                Text("Link with your partner to start sharing.")
+                Text(NSLocalizedString("linking.prompt", comment: "Link with your partner to start sharing."))
                     .font(.body)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
                 
-                Text("Sent an invite via Messages or AirDrop.")
+                Text(NSLocalizedString("linking.method", comment: "Send an invite via Messages or AirDrop."))
                     .font(.callout)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
@@ -42,14 +42,13 @@ struct LinkingView: View {
             
             Spacer()
             
-            // Link button
             Button(action: startLinking) {
                 HStack {
                     if linkingManager.isProcessing {
                         ProgressView()
                             .tint(.white)
                     }
-                    Text("Link with Partner")
+                    Text(NSLocalizedString("linking.button", comment: "Link with Partner"))
                         .font(.headline)
                 }
                 .frame(maxWidth: .infinity)
@@ -60,7 +59,6 @@ struct LinkingView: View {
             .disabled(linkingManager.isProcessing)
             .padding(.horizontal, 24)
             
-            // Error display
             if let error = linkingManager.errorMessage {
                 Text(error)
                     .font(.caption)
@@ -72,8 +70,6 @@ struct LinkingView: View {
                 .frame(height: 40)
         }
     }
-    
-    // MARK: - Actions
     
     private func startLinking() {
         Task {

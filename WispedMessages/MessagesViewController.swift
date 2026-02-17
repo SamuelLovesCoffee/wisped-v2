@@ -1,10 +1,12 @@
 // MessagesViewController.swift
 // Target Membership: WispedMessages
+// v1.1 — MSMessageLiveLayout with interactive transcript bubbles, photo attachments
 
 import UIKit
 import Messages
 import SwiftUI
 import CloudKit
+import PhotosUI
 
 class MessagesViewController: MSMessagesAppViewController {
     
@@ -22,87 +24,70 @@ class MessagesViewController: MSMessagesAppViewController {
     
     override func willBecomeActive(with conversation: MSConversation) {
         super.willBecomeActive(with: conversation)
-        presentView(for: conversation)
+        configureView(for: conversation)
     }
     
     override func didSelect(_ message: MSMessage, conversation: MSConversation) {
         super.didSelect(message, conversation: conversation)
-        presentView(for: conversation, selectedMessage: message)
+        
+        if presentationStyle == .transcript {
+            if let url = message.url,
+               let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                let params = extractMessageParams(from: components)
+                let currentUser = WispedConstants.sharedDefaults.string(
+                    forKey: WispedConstants.DefaultsKey.currentUserRecordName
+                ) ?? ""
+                let isOwnWisp = (params.createdBy == currentUser) && !currentUser.isEmpty
+                let cachedStatus: String? = {
+                    guard let rn = params.recordName else { return nil }
+                    return WispedConstants.sharedDefaults.string(
+                        forKey: WispedConstants.DefaultsKey.bubbleStatusPrefix + rn
+                    )
+                }()
+                let effectiveAction = cachedStatus ?? params.action
+                
+                let isResolved = effectiveAction == "accepted" || effectiveAction == "rejected" || effectiveAction == "completed"
+                if isResolved || isOwnWisp {
+                    openMainApp()
+                    return
+                }
+            }
+        } else {
+            configureView(for: conversation, selectedMessage: message)
+        }
     }
     
     override func didTransition(to presentationStyle: MSMessagesAppPresentationStyle) {
         super.didTransition(to: presentationStyle)
-        
-        // If we ended up expanded, snap back to compact
         if presentationStyle == .expanded {
             requestPresentationStyle(.compact)
             return
         }
-        
         guard let conversation = activeConversation else { return }
-        presentView(for: conversation)
+        configureView(for: conversation)
     }
     
-    // Intercept expansion BEFORE it happens
     override func willTransition(to presentationStyle: MSMessagesAppPresentationStyle) {
         super.willTransition(to: presentationStyle)
-        
         if presentationStyle == .expanded {
-            // Request compact immediately — this fights the auto-expand
-            // Note: iOS may still briefly show expanded for keyboard input
             requestPresentationStyle(.compact)
         }
     }
     
-    // MARK: - View Presentation
+    // MARK: - View Configuration
     
-    private func presentView(for conversation: MSConversation, selectedMessage: MSMessage? = nil) {
+    private func configureView(for conversation: MSConversation, selectedMessage: MSMessage? = nil) {
         hostingController?.willMove(toParent: nil)
         hostingController?.view.removeFromSuperview()
         hostingController?.removeFromParent()
         
-        let isLinked = WispedConstants.sharedDefaults.bool(forKey: WispedConstants.DefaultsKey.isLinked)
-        let currentUser = WispedConstants.sharedDefaults.string(
-            forKey: WispedConstants.DefaultsKey.currentUserRecordName
-        ) ?? ""
-        
         let view: AnyView
         
-        if let message = selectedMessage ?? conversation.selectedMessage,
-           let url = message.url,
-           let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-            
-            let params = extractMessageParams(from: components)
-            
-            // Check if this is the user's own wisp
-            let isOwnWisp = (params.createdBy == currentUser) && !currentUser.isEmpty
-            
-            view = AnyView(
-                ReceivedWispView(
-                    taskTitle: params.title,
-                    currentStatus: params.action,
-                    isOwnWisp: isOwnWisp,
-                    onAccept: { [weak self] in
-                        self?.handleAccept(params: params, conversation: conversation)
-                    },
-                    onReject: { [weak self] in
-                        self?.handleReject(params: params, conversation: conversation)
-                    },
-                    onOpenApp: { [weak self] in
-                        self?.openMainApp()
-                    }
-                )
-            )
-        } else if !isLinked {
-            view = AnyView(NotLinkedView())
-        } else {
-            view = AnyView(
-                ComposeWispView(
-                    onSend: { [weak self] title in
-                        self?.sendWisp(title: title, conversation: conversation)
-                    }
-                )
-            )
+        switch presentationStyle {
+        case .transcript:
+            view = makeTranscriptBubbleView(for: conversation)
+        default:
+            view = makeKeyboardView(for: conversation, selectedMessage: selectedMessage)
         }
         
         let hc = UIHostingController(rootView: view)
@@ -122,15 +107,116 @@ class MessagesViewController: MSMessagesAppViewController {
         hostingController = hc
     }
     
-    // MARK: - Send a Wisp
+    // MARK: - Transcript Bubble View (Live Layout)
     
-    private func sendWisp(title: String, conversation: MSConversation) {
+    private func makeTranscriptBubbleView(for conversation: MSConversation) -> AnyView {
+        guard let message = conversation.selectedMessage,
+              let url = message.url,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return AnyView(
+                Text(NSLocalizedString("wisp", comment: ""))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            )
+        }
+        
+        let params = extractMessageParams(from: components)
+        let currentUser = WispedConstants.sharedDefaults.string(
+            forKey: WispedConstants.DefaultsKey.currentUserRecordName
+        ) ?? ""
+        let isOwnWisp = (params.createdBy == currentUser) && !currentUser.isEmpty
+        
+        let cachedStatus: String? = {
+            guard let rn = params.recordName else { return nil }
+            return WispedConstants.sharedDefaults.string(
+                forKey: WispedConstants.DefaultsKey.bubbleStatusPrefix + rn
+            )
+        }()
+        
+        let effectiveAction = cachedStatus ?? params.action
+        
+        return AnyView(
+            TranscriptBubbleView(
+                taskTitle: params.title,
+                status: effectiveAction,
+                isOwnWisp: isOwnWisp,
+                onAccept: { [weak self] in
+                    self?.handleBubbleAccept(params: params)
+                },
+                onReject: { [weak self] in
+                    self?.handleBubbleReject(params: params)
+                },
+                onOpenApp: { [weak self] in
+                    self?.openMainApp()
+                }
+            )
+        )
+    }
+    
+    // MARK: - Keyboard Area View (Compact Mode)
+    
+    private func makeKeyboardView(for conversation: MSConversation, selectedMessage: MSMessage? = nil) -> AnyView {
+        let isLinked = WispedConstants.sharedDefaults.bool(forKey: WispedConstants.DefaultsKey.isLinked)
+        let currentUser = WispedConstants.sharedDefaults.string(
+            forKey: WispedConstants.DefaultsKey.currentUserRecordName
+        ) ?? ""
+        
+        if let message = selectedMessage ?? conversation.selectedMessage,
+           let url = message.url,
+           let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            
+            let params = extractMessageParams(from: components)
+            let isOwnWisp = (params.createdBy == currentUser) && !currentUser.isEmpty
+            
+            let cachedStatus: String? = {
+                guard let rn = params.recordName else { return nil }
+                return WispedConstants.sharedDefaults.string(
+                    forKey: WispedConstants.DefaultsKey.bubbleStatusPrefix + rn
+                )
+            }()
+            let effectiveAction = cachedStatus ?? params.action
+            
+            return AnyView(
+                ReceivedWispView(
+                    taskTitle: params.title,
+                    currentStatus: effectiveAction,
+                    isOwnWisp: isOwnWisp,
+                    onAccept: { [weak self] in
+                        self?.handleAccept(params: params, conversation: conversation)
+                    },
+                    onReject: { [weak self] in
+                        self?.handleReject(params: params, conversation: conversation)
+                    },
+                    onOpenApp: { [weak self] in
+                        self?.openMainApp()
+                    }
+                )
+            )
+        }
+        
+        if !isLinked {
+            return AnyView(NotLinkedView())
+        }
+        
+        return AnyView(
+            ComposeWispView(
+                onSend: { [weak self] title, photoURL in
+                    self?.sendWisp(title: title, photoURL: photoURL, conversation: conversation)
+                }
+            )
+        )
+    }
+    
+    // MARK: - Send a Wisp (with LiveLayout)
+    
+    private func sendWisp(title: String, photoURL: URL?, conversation: MSConversation) {
         Task {
             do {
-                print("[Wisped] Extension: sending wisp '\(title)'")
+                print("[Wisped] Extension: sending wisp '\(title)'\(photoURL != nil ? " with photo" : "")")
                 
-                let task = try await TaskStore.shared.createTaskForPartner(title: title)
-                let message = composeMessage(for: task, action: "created")
+                let task = try await TaskStore.shared.createTaskForPartner(title: title, photoURL: photoURL)
+                let message = composeLiveMessage(for: task, action: "created")
                 
                 try await conversation.insert(message)
                 
@@ -138,7 +224,7 @@ class MessagesViewController: MSMessagesAppViewController {
                     self.dismiss()
                 }
                 
-                print("[Wisped] Extension: wisp sent ✅")
+                print("[Wisped] Extension: wisp sent ✅ (LiveLayout)")
                 
             } catch {
                 print("[Wisped] Extension: Failed to create task: \(error)")
@@ -147,24 +233,72 @@ class MessagesViewController: MSMessagesAppViewController {
         }
     }
     
-    // MARK: - Accept / Reject
+    // MARK: - Bubble Accept / Reject (from transcript)
+    
+    private func handleBubbleAccept(params: MessageParams) {
+        guard let recordName = params.recordName,
+              let zoneName = params.zoneName,
+              let zoneOwnerName = params.zoneOwnerName else { return }
+        
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        cacheBubbleStatus(recordName: recordName, status: "accepted")
+        
+        Task {
+            do {
+                try await TaskStore.shared.updateTaskStatus(
+                    recordName: recordName,
+                    zoneName: zoneName,
+                    zoneOwnerName: zoneOwnerName,
+                    newStatus: .accepted
+                )
+                print("[Wisped] Bubble accept ✅: \(recordName)")
+            } catch {
+                print("[Wisped] Bubble accept failed: \(error)")
+                cacheBubbleStatus(recordName: recordName, status: nil)
+            }
+        }
+        
+        if let conversation = activeConversation {
+            configureView(for: conversation)
+        }
+    }
+    
+    private func handleBubbleReject(params: MessageParams) {
+        guard let recordName = params.recordName,
+              let zoneName = params.zoneName,
+              let zoneOwnerName = params.zoneOwnerName else { return }
+        
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        cacheBubbleStatus(recordName: recordName, status: "rejected")
+        
+        Task {
+            do {
+                try await TaskStore.shared.updateTaskStatus(
+                    recordName: recordName,
+                    zoneName: zoneName,
+                    zoneOwnerName: zoneOwnerName,
+                    newStatus: .rejected
+                )
+                print("[Wisped] Bubble reject ✅: \(recordName)")
+            } catch {
+                print("[Wisped] Bubble reject failed: \(error)")
+                cacheBubbleStatus(recordName: recordName, status: nil)
+            }
+        }
+        
+        if let conversation = activeConversation {
+            configureView(for: conversation)
+        }
+    }
+    
+    // MARK: - Compact Mode Accept / Reject (sends reply message)
     
     private func handleAccept(params: MessageParams, conversation: MSConversation) {
-        updateTaskAndReply(
-            params: params,
-            newStatus: .accepted,
-            action: "accepted",
-            conversation: conversation
-        )
+        updateTaskAndReply(params: params, newStatus: .accepted, action: "accepted", conversation: conversation)
     }
     
     private func handleReject(params: MessageParams, conversation: MSConversation) {
-        updateTaskAndReply(
-            params: params,
-            newStatus: .rejected,
-            action: "rejected",
-            conversation: conversation
-        )
+        updateTaskAndReply(params: params, newStatus: .rejected, action: "rejected", conversation: conversation)
     }
     
     private func updateTaskAndReply(
@@ -180,6 +314,8 @@ class MessagesViewController: MSMessagesAppViewController {
             return
         }
         
+        cacheBubbleStatus(recordName: recordName, status: action)
+        
         Task {
             do {
                 try await TaskStore.shared.updateTaskStatus(
@@ -189,7 +325,7 @@ class MessagesViewController: MSMessagesAppViewController {
                     newStatus: newStatus
                 )
                 
-                let message = composeReplyMessage(
+                let message = composeLiveReplyMessage(
                     title: params.title,
                     recordName: recordName,
                     zoneName: zoneName,
@@ -211,16 +347,17 @@ class MessagesViewController: MSMessagesAppViewController {
         }
     }
     
-    // MARK: - Message Composition
+    // MARK: - Message Composition (LiveLayout)
     
-    private func composeMessage(for task: WispTask, action: String) -> MSMessage {
+    private func composeLiveMessage(for task: WispTask, action: String) -> MSMessage {
         let message = MSMessage()
-        let layout = MSMessageTemplateLayout()
         
-        layout.caption = task.title
-        layout.subcaption = "Tap to respond"
+        let templateLayout = MSMessageTemplateLayout()
+        templateLayout.caption = task.title
+        templateLayout.subcaption = NSLocalizedString("bubble.tap_to_respond", comment: "Tap to respond")
         
-        message.layout = layout
+        let liveLayout = MSMessageLiveLayout(alternateLayout: templateLayout)
+        message.layout = liveLayout
         
         let ckManager = CloudKitManager.shared
         let currentUser = WispedConstants.sharedDefaults.string(
@@ -241,7 +378,7 @@ class MessagesViewController: MSMessagesAppViewController {
         return message
     }
     
-    private func composeReplyMessage(
+    private func composeLiveReplyMessage(
         title: String,
         recordName: String,
         zoneName: String,
@@ -249,20 +386,18 @@ class MessagesViewController: MSMessagesAppViewController {
         action: String
     ) -> MSMessage {
         let message = MSMessage()
-        let layout = MSMessageTemplateLayout()
         
+        let templateLayout = MSMessageTemplateLayout()
+        templateLayout.caption = title
         if action == "accepted" {
-            layout.caption = title
-            layout.subcaption = "Accepted ✓"
+            templateLayout.subcaption = NSLocalizedString("bubble.accepted", comment: "Accepted ✓")
         } else {
-            layout.caption = title
-            layout.subcaption = "Declined"
+            templateLayout.subcaption = NSLocalizedString("bubble.declined", comment: "Declined")
         }
         
-        message.layout = layout
+        let liveLayout = MSMessageLiveLayout(alternateLayout: templateLayout)
+        message.layout = liveLayout
         
-        // Keep URL as plain query items — MSMessage URLs must not use custom schemes
-        // or iOS will try to route them away from the extension
         var components = URLComponents()
         components.queryItems = [
             URLQueryItem(name: WispedConstants.MessageKey.recordName, value: recordName),
@@ -282,6 +417,17 @@ class MessagesViewController: MSMessagesAppViewController {
         guard let url = URL(string: "\(WispedConstants.urlScheme)://open") else { return }
         self.extensionContext?.open(url) { success in
             print("[Wisped] Extension: Open main app — \(success ? "success" : "failed")")
+        }
+    }
+    
+    // MARK: - Bubble Status Cache
+    
+    private func cacheBubbleStatus(recordName: String, status: String?) {
+        let key = WispedConstants.DefaultsKey.bubbleStatusPrefix + recordName
+        if let status = status {
+            WispedConstants.sharedDefaults.set(status, forKey: key)
+        } else {
+            WispedConstants.sharedDefaults.removeObject(forKey: key)
         }
     }
     
@@ -318,9 +464,140 @@ class MessagesViewController: MSMessagesAppViewController {
         WispedConstants.sharedDefaults.set(queue, forKey: WispedConstants.DefaultsKey.pendingOfflineTasks)
         print("[Wisped] Task queued offline: \(title)")
     }
+    
+    // MARK: - Transcript Presentation (LiveLayout sizing)
+    
+    override func contentSizeThatFits(_ size: CGSize) -> CGSize {
+        return CGSize(width: size.width, height: 112)
+    }
 }
 
-// MARK: - SwiftUI Views
+// MARK: - WispYellow Color
+
+extension Color {
+    static let wispYellow = Color(red: 253/255, green: 216/255, blue: 0/255) // #FDD800
+}
+
+// MARK: - Photo File Helper
+
+/// Saves photo data to a temp file in the App Group container for CKAsset upload.
+/// Returns the file URL, or nil on failure.
+func savePhotoToTempFile(_ data: Data) -> URL? {
+    guard let containerURL = FileManager.default.containerURL(
+        forSecurityApplicationGroupIdentifier: WispedConstants.appGroupID
+    ) else { return nil }
+    
+    let photosDir = containerURL.appendingPathComponent("WispPhotos", isDirectory: true)
+    try? FileManager.default.createDirectory(at: photosDir, withIntermediateDirectories: true)
+    
+    let fileName = UUID().uuidString + ".jpg"
+    let fileURL = photosDir.appendingPathComponent(fileName)
+    
+    do {
+        try data.write(to: fileURL)
+        print("[Wisped] Photo saved to: \(fileURL.lastPathComponent)")
+        return fileURL
+    } catch {
+        print("[Wisped] Failed to save photo: \(error)")
+        return nil
+    }
+}
+
+// MARK: - Transcript Bubble View (rendered inside message bubbles)
+
+struct TranscriptBubbleView: View {
+    
+    let taskTitle: String
+    let status: String?
+    let isOwnWisp: Bool
+    let onAccept: () -> Void
+    let onReject: () -> Void
+    let onOpenApp: () -> Void
+    
+    var body: some View {
+        Group {
+            if (status == nil || status == "created") && !isOwnWisp {
+                pendingContent
+            } else {
+                Button(action: onOpenApp) {
+                    resolvedContent
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 20)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+    
+    private var pendingContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(taskTitle)
+                .font(.subheadline.weight(.medium))
+                .lineLimit(2)
+            
+            HStack(spacing: 8) {
+                Button(action: onAccept) {
+                    Text(NSLocalizedString("bubble.accept_button", comment: "👍 I'll do it"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color(.systemGray))
+                        .cornerRadius(14)
+                }
+                .buttonStyle(.plain)
+                
+                Button(action: onReject) {
+                    Text(NSLocalizedString("bubble.reject_button", comment: "Not now"))
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color(.systemGray5))
+                        .cornerRadius(14)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+    
+    private var resolvedContent: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(taskTitle)
+                .font(.subheadline.weight(.medium))
+                .lineLimit(2)
+            
+            if status == "accepted" || status == "completed" {
+                Label(
+                    NSLocalizedString("status.accepted", comment: "Accepted"),
+                    systemImage: "checkmark.circle.fill"
+                )
+                .font(.caption.weight(.medium))
+                .foregroundColor(.green)
+                
+            } else if status == "rejected" {
+                Label(
+                    NSLocalizedString("status.declined", comment: "Declined"),
+                    systemImage: "xmark.circle.fill"
+                )
+                .font(.caption.weight(.medium))
+                .foregroundColor(.red)
+                
+            } else if isOwnWisp {
+                Label(
+                    NSLocalizedString("status.sent", comment: "Sent"),
+                    systemImage: "paperplane.fill"
+                )
+                .font(.caption.weight(.medium))
+                .foregroundColor(.secondary)
+            }
+        }
+    }
+}
+
+// MARK: - Keyboard Area Views
 
 struct NotLinkedView: View {
     var body: some View {
@@ -329,7 +606,7 @@ struct NotLinkedView: View {
                 .font(.system(size: 36))
                 .foregroundColor(.secondary)
             
-            Text("Open Wisped to link\nwith your partner first")
+            Text(NSLocalizedString("extension.not_linked", comment: "Open Wisped to link with your partner first"))
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -338,32 +615,85 @@ struct NotLinkedView: View {
     }
 }
 
-/// Compose — always compact single-line
 struct ComposeWispView: View {
     
-    let onSend: (String) -> Void
+    let onSend: (String, URL?) -> Void
     
     @State private var taskTitle = ""
     @State private var isSending = false
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var attachedPhotoData: Data?
+    @State private var attachedThumbnail: UIImage?
     
     var body: some View {
-        HStack(spacing: 8) {
-            TextField("Send a wisp…", text: $taskTitle)
-                .textFieldStyle(.roundedBorder)
-                .submitLabel(.send)
-                .onSubmit { send() }
-            
-            Button {
-                send()
-            } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.title2)
-                    .foregroundColor(canSend ? .accentColor : .gray)
+        VStack(spacing: 0) {
+            // Attached photo preview
+            if let thumbnail = attachedThumbnail {
+                HStack {
+                    Image(uiImage: thumbnail)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 48, height: 48)
+                        .cornerRadius(8)
+                        .clipped()
+                    
+                    Text(NSLocalizedString("compose.photo_attached", comment: "Photo attached"))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    
+                    Spacer()
+                    
+                    Button {
+                        attachedPhotoData = nil
+                        attachedThumbnail = nil
+                        selectedPhotoItem = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.body)
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 4)
             }
-            .disabled(!canSend)
+            
+            // Compose row
+            HStack(spacing: 8) {
+                // Photo picker button
+                PhotosPicker(
+                    selection: $selectedPhotoItem,
+                    matching: .images,
+                    photoLibrary: .shared()
+                ) {
+                    Image(systemName: attachedPhotoData != nil ? "photo.fill" : "photo")
+                        .font(.title3)
+                        .foregroundColor(attachedPhotoData != nil ? .wispYellow : .secondary)
+                }
+                .buttonStyle(.plain)
+                .onChange(of: selectedPhotoItem) { _, newItem in
+                    loadPhoto(from: newItem)
+                }
+                
+                TextField(NSLocalizedString("compose.placeholder", comment: "Send a wisp…"), text: $taskTitle)
+                    .textFieldStyle(.roundedBorder)
+                    .submitLabel(.send)
+                    .onSubmit { send() }
+                    .tint(.wispYellow)
+                
+                Button {
+                    send()
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.title2)
+                        .foregroundColor(canSend ? .wispYellow : .gray)
+                }
+                .disabled(!canSend)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
     }
     
     private var canSend: Bool {
@@ -374,11 +704,60 @@ struct ComposeWispView: View {
         let title = taskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, !isSending else { return }
         isSending = true
-        onSend(title)
+        
+        // Save photo to temp file for CKAsset if attached
+        var photoURL: URL? = nil
+        if let photoData = attachedPhotoData {
+            photoURL = savePhotoToTempFile(photoData)
+        }
+        
+        onSend(title, photoURL)
+    }
+    
+    private func loadPhoto(from item: PhotosPickerItem?) {
+        guard let item = item else { return }
+        
+        item.loadTransferable(type: Data.self) { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let data):
+                    guard let data = data,
+                          let uiImage = UIImage(data: data) else {
+                        print("[Wisped] Failed to decode photo data")
+                        return
+                    }
+                    
+                    // Compress to JPEG for upload (max ~1MB)
+                    let maxDimension: CGFloat = 1600
+                    let resized = resizeImage(uiImage, maxDimension: maxDimension)
+                    if let jpegData = resized.jpegData(compressionQuality: 0.7) {
+                        self.attachedPhotoData = jpegData
+                        self.attachedThumbnail = resized
+                        print("[Wisped] Photo loaded: \(jpegData.count / 1024)KB")
+                    }
+                    
+                case .failure(let error):
+                    print("[Wisped] Photo load error: \(error)")
+                }
+            }
+        }
     }
 }
 
-/// Received wisp — vertically centered with accept/reject or status
+/// Resize image to fit within maxDimension while preserving aspect ratio
+private func resizeImage(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+    let size = image.size
+    guard max(size.width, size.height) > maxDimension else { return image }
+    
+    let scale = maxDimension / max(size.width, size.height)
+    let newSize = CGSize(width: size.width * scale, height: size.height * scale)
+    
+    let renderer = UIGraphicsImageRenderer(size: newSize)
+    return renderer.image { _ in
+        image.draw(in: CGRect(origin: .zero, size: newSize))
+    }
+}
+
 struct ReceivedWispView: View {
     
     let taskTitle: String
@@ -394,59 +773,64 @@ struct ReceivedWispView: View {
         VStack(spacing: 16) {
             Spacer()
             
-            // Task title
             Text(taskTitle)
                 .font(.headline)
                 .multilineTextAlignment(.center)
                 .lineLimit(3)
             
-            // Status or action buttons
-            if currentStatus == "accepted" {
-                Label("Accepted", systemImage: "checkmark.seal.fill")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundColor(.green)
+            if currentStatus == "accepted" || currentStatus == "completed" {
+                Label(
+                    NSLocalizedString("status.accepted", comment: "Accepted"),
+                    systemImage: "checkmark.seal.fill"
+                )
+                .font(.subheadline.weight(.medium))
+                .foregroundColor(.green)
                 
                 openAppButton
                 
             } else if currentStatus == "rejected" {
-                Label("Declined", systemImage: "hand.thumbsdown.fill")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundColor(.red)
+                Label(
+                    NSLocalizedString("status.declined", comment: "Declined"),
+                    systemImage: "hand.thumbsdown.fill"
+                )
+                .font(.subheadline.weight(.medium))
+                .foregroundColor(.red)
                 
             } else if isOwnWisp {
-                Label("Sent", systemImage: "paperplane.fill")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundColor(.secondary)
+                Label(
+                    NSLocalizedString("status.sent", comment: "Sent"),
+                    systemImage: "paperplane.fill"
+                )
+                .font(.subheadline.weight(.medium))
+                .foregroundColor(.secondary)
                 
                 openAppButton
                 
             } else if isProcessing {
                 ProgressView()
             } else {
-                HStack(spacing: 20) {
+                VStack(spacing: 8) {
                     Button {
                         isProcessing = true
-                        onReject()
+                        onAccept()
                     } label: {
-                        Image(systemName: "hand.thumbsdown")
-                            .font(.body.weight(.medium))
+                        Text(NSLocalizedString("bubble.accept_button", comment: "👍 I'll do it"))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundColor(.white)
-                            .frame(width: 44, height: 44)
-                            .background(Color.red.opacity(0.85))
-                            .clipShape(Circle())
+                            .frame(maxWidth: 200)
+                            .padding(.vertical, 10)
+                            .background(Color(.systemGray))
+                            .cornerRadius(20)
                     }
                     .buttonStyle(.plain)
                     
                     Button {
                         isProcessing = true
-                        onAccept()
+                        onReject()
                     } label: {
-                        Image(systemName: "hand.thumbsup")
-                            .font(.body.weight(.medium))
-                            .foregroundColor(.white)
-                            .frame(width: 44, height: 44)
-                            .background(Color.green.opacity(0.85))
-                            .clipShape(Circle())
+                        Text(NSLocalizedString("bubble.reject_button", comment: "Not now"))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(.secondary)
                     }
                     .buttonStyle(.plain)
                 }
@@ -462,13 +846,16 @@ struct ReceivedWispView: View {
         Button {
             onOpenApp()
         } label: {
-            Label("Open Wisped", systemImage: "arrow.up.forward.app")
-                .font(.subheadline.weight(.medium))
-                .foregroundColor(.white)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(Color.accentColor)
-                .cornerRadius(20)
+            Label(
+                NSLocalizedString("action.open_app", comment: "Open Wisped"),
+                systemImage: "arrow.up.forward.app"
+            )
+            .font(.subheadline.weight(.medium))
+            .foregroundColor(.black)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(Color.wispYellow)
+            .cornerRadius(20)
         }
         .buttonStyle(.plain)
     }

@@ -1,5 +1,6 @@
 // SettingsView.swift
 // Target Membership: WispedApp
+// v1.1 — Shows partner name, updated version
 
 import SwiftUI
 
@@ -10,28 +11,48 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showUnlinkConfirmation = false
     
+    private var partnerName: String? {
+        WispedConstants.sharedDefaults.string(forKey: WispedConstants.DefaultsKey.partnerName)
+    }
+    
     var body: some View {
         NavigationStack {
             List {
                 // Link status
                 Section {
                     HStack {
-                        Label("Status", systemImage: "link")
+                        Label(
+                            NSLocalizedString("settings.status", comment: "Status"),
+                            systemImage: "link"
+                        )
                         Spacer()
-                        Text(linkingManager.linkState == .linked ? "Linked" : "Not linked")
-                            .foregroundColor(.secondary)
+                        if linkingManager.linkState == .linked {
+                            if let name = partnerName, !name.isEmpty {
+                                Text(String(format: NSLocalizedString("settings.linked_with", comment: "Linked with %@"), name))
+                                    .foregroundColor(.secondary)
+                            } else {
+                                Text(NSLocalizedString("settings.linked", comment: "Linked"))
+                                    .foregroundColor(.secondary)
+                            }
+                        } else {
+                            Text(NSLocalizedString("settings.not_linked", comment: "Not linked"))
+                                .foregroundColor(.secondary)
+                        }
                     }
                     
                     if linkingManager.linkState == .linked {
                         HStack {
-                            Label("Total Wisps", systemImage: "list.bullet")
+                            Label(
+                                NSLocalizedString("settings.total_wisps", comment: "Total Wisps"),
+                                systemImage: "list.bullet"
+                            )
                             Spacer()
                             Text("\(taskStore.tasks.count)")
                                 .foregroundColor(.secondary)
                         }
                     }
                 } header: {
-                    Text("Partnership")
+                    Text(NSLocalizedString("settings.section_partnership", comment: "Partnership"))
                 }
                 
                 // Unlink
@@ -40,45 +61,48 @@ struct SettingsView: View {
                         Button(role: .destructive) {
                             showUnlinkConfirmation = true
                         } label: {
-                            Label("Unlink from Partner", systemImage: "person.crop.circle.badge.minus")
+                            Label(
+                                NSLocalizedString("settings.unlink", comment: "Unlink from Partner"),
+                                systemImage: "person.crop.circle.badge.minus"
+                            )
                         }
                     } footer: {
-                        Text("This will disconnect your shared list. Tasks already in CloudKit will remain until manually deleted.")
+                        Text(NSLocalizedString("settings.unlink_footer", comment: "This will disconnect your shared list. Tasks already in CloudKit will remain until manually deleted."))
                     }
                 }
                 
                 // About
                 Section {
                     HStack {
-                        Text("Version")
+                        Text(NSLocalizedString("settings.version", comment: "Version"))
                         Spacer()
-                        Text("1.0.0")
+                        Text(WispedConstants.appVersion)
                             .foregroundColor(.secondary)
                     }
                 } header: {
-                    Text("About")
+                    Text(NSLocalizedString("settings.section_about", comment: "About"))
                 }
             }
-            .navigationTitle("Settings")
+            .navigationTitle(NSLocalizedString("settings.title", comment: "Settings"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button(NSLocalizedString("action.done", comment: "Done")) { dismiss() }
                 }
             }
             .confirmationDialog(
-                "Unlink from Partner?",
+                NSLocalizedString("settings.unlink_confirm_title", comment: "Unlink from Partner?"),
                 isPresented: $showUnlinkConfirmation,
                 titleVisibility: .visible
             ) {
-                Button("Unlink", role: .destructive) {
+                Button(NSLocalizedString("settings.unlink", comment: "Unlink"), role: .destructive) {
                     linkingManager.unlink()
                     taskStore.tasks = []
                     dismiss()
                 }
-                Button("Cancel", role: .cancel) {}
+                Button(NSLocalizedString("action.cancel", comment: "Cancel"), role: .cancel) {}
             } message: {
-                Text("This will disconnect your shared task list. You can link with a new partner afterwards.")
+                Text(NSLocalizedString("settings.unlink_confirm_message", comment: "This will disconnect your shared task list. You can link with a new partner afterwards."))
             }
         }
     }

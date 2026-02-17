@@ -1,5 +1,6 @@
 // TaskListView.swift
 // Target Membership: WispedApp
+// v1.1 — Removed balance counter, added undo toast, improved empty state
 
 import SwiftUI
 
@@ -18,17 +19,10 @@ struct TaskListView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Balance summary
-                BalanceView()
-                    .padding(.horizontal)
-                    .padding(.vertical, 12)
-                
-                Divider()
-                
                 // Filter picker
                 Picker("Filter", selection: $selectedFilter) {
                     ForEach(TaskFilter.allCases, id: \.self) { filter in
-                        Text(filter.rawValue).tag(filter)
+                        Text(LocalizedStringKey(filter.rawValue)).tag(filter)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -40,7 +34,7 @@ struct TaskListView: View {
                     if taskStore.isLoading && taskStore.tasks.isEmpty {
                         HStack {
                             Spacer()
-                            ProgressView("Loading wisps…")
+                            ProgressView(NSLocalizedString("list.loading", comment: "Loading wisps…"))
                             Spacer()
                         }
                         .listRowSeparator(.hidden)
@@ -90,6 +84,31 @@ struct TaskListView: View {
                         .transition(.move(edge: .bottom))
                 }
             }
+            // v1.1 — Undo toast for accidental completions
+            .overlay(alignment: .bottom) {
+                if taskStore.showUndoToast, let task = taskStore.lastCompletedTask {
+                    HStack {
+                        Text(NSLocalizedString("toast.completed", comment: "Marked as done"))
+                            .font(.subheadline)
+                            .foregroundColor(.white)
+                        
+                        Spacer()
+                        
+                        Button(NSLocalizedString("action.undo", comment: "Undo")) {
+                            undoCompletion(task)
+                        }
+                        .font(.subheadline.bold())
+                        .foregroundColor(.yellow)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(Color(.darkGray).cornerRadius(12))
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .animation(.easeInOut(duration: 0.25), value: taskStore.showUndoToast)
+                }
+            }
             .task {
                 await taskStore.fetchTasks()
             }
@@ -114,18 +133,38 @@ struct TaskListView: View {
     @ViewBuilder
     private var emptyStateView: some View {
         VStack(spacing: 16) {
-            Image(systemName: "checkmark.circle")
+            Image(systemName: selectedFilter == .active ? "sparkles" : "checkmark.circle")
                 .font(.system(size: 48))
                 .foregroundColor(.secondary.opacity(0.5))
             
-            Text(selectedFilter == .active ? "No active wisps" : "No wisps yet")
+            Text(selectedFilter == .active
+                 ? NSLocalizedString("empty.no_active", comment: "Nothing on the list")
+                 : NSLocalizedString("empty.no_wisps", comment: "No wisps yet"))
                 .font(.headline)
                 .foregroundColor(.secondary)
             
-            Text("Send a wisp from Messages\nto get started.")
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
+            if selectedFilter == .active {
+                Text(NSLocalizedString("empty.enjoy", comment: "Enjoy your evening ✨"))
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+            } else {
+                Text(NSLocalizedString("empty.send_hint", comment: "Send a wisp from Messages to get started."))
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+    }
+    
+    // MARK: - Undo
+    
+    private func undoCompletion(_ task: WispTask) {
+        Task {
+            do {
+                try await taskStore.reinstateTask(task)
+            } catch {
+                taskStore.errorMessage = "Failed to undo: \(error.localizedDescription)"
+            }
         }
     }
 }
