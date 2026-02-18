@@ -13,19 +13,43 @@ final class LinkingManager: NSObject, ObservableObject {
     @Published var linkState: LinkState = .notLinked
     @Published var isProcessing: Bool = false
     @Published var errorMessage: String?
+    @Published var partnerJoined: Bool = false
     
     enum LinkState: Equatable {
         case notLinked
-        case linkRequestSent
+        case waitingForPartner
         case linked
     }
     
+    /// The share URL persisted so user can resend the invite
+    var pendingShareURL: URL? {
+        get {
+            guard let str = WispedConstants.sharedDefaults.string(
+                forKey: WispedConstants.DefaultsKey.pendingShareURL
+            ) else { return nil }
+            return URL(string: str)
+        }
+        set {
+            WispedConstants.sharedDefaults.set(newValue?.absoluteString, forKey: WispedConstants.DefaultsKey.pendingShareURL)
+        }
+    }
+    
+    private var pollTimer: Timer?
+    
     private override init() {
         super.init()
+        restoreState()
+        print("[Wisped] LinkingManager init — state: \(linkState)")
+    }
+    
+    /// Restore state from UserDefaults on launch
+    private func restoreState() {
         if WispedConstants.sharedDefaults.bool(forKey: WispedConstants.DefaultsKey.isLinked) {
             linkState = .linked
+        } else if WispedConstants.sharedDefaults.bool(forKey: WispedConstants.DefaultsKey.isWaitingForPartner) {
+            linkState = .waitingForPartner
+            startPollingForPartner()
         }
-        print("[Wisped] LinkingManager init — state: \(linkState)")
     }
     
     // MARK: - Link Flow (Owner)
@@ -88,12 +112,181 @@ final class LinkingManager: NSObject, ObservableObject {
             return
         }
         
-        // Step 5: Present standard share sheet
-        print("[Wisped] Step 5 — Presenting share sheet...")
+        // Step 5: Transition to waiting state (NOT linked yet)
+        print("[Wisped] Step 5 — Transitioning to waitingForPartner")
         isProcessing = false
-        linkState = .linked
+        pendingShareURL = shareURL
+        WispedConstants.sharedDefaults.set(true, forKey: WispedConstants.DefaultsKey.isWaitingForPartner)
+        WispedConstants.sharedDefaults.synchronize()
+        linkState = .waitingForPartner
         
+        // Present share sheet
         presentShareSheet(with: shareURL)
+        
+        // Start polling for partner
+        startPollingForPartner()
+    }
+    
+    // MARK: - Resend Invite
+    
+    @MainActor
+    func resendInvite() {
+        guard let url = pendingShareURL else {
+            errorMessage = "No pending invite found. Please start over."
+            return
+        }
+        presentShareSheet(with: url)
+    }
+    
+    // MARK: - Cancel Linking (undo everything)
+    
+    @MainActor
+    func cancelLinking() {
+        print("[Wisped] Cancelling link — cleaning up...")
+        stopPolling()
+        
+        // Delete the zone to clean up
+        Task {
+            let db = CloudKitManager.shared.container.privateCloudDatabase
+            let zoneID = CKRecordZone.ID(
+                zoneName: WispedConstants.sharedZoneName,
+                ownerName: CKCurrentUserDefaultName
+            )
+            do {
+                try await db.deleteRecordZone(withID: zoneID)
+                print("[Wisped] Zone deleted after cancel")
+            } catch {
+                print("[Wisped] Zone delete on cancel: \(error)")
+            }
+        }
+        
+        pendingShareURL = nil
+        WispedConstants.sharedDefaults.removeObject(forKey: WispedConstants.DefaultsKey.isWaitingForPartner)
+        CloudKitManager.shared.clearLocalLinkingState()
+        linkState = .notLinked
+    }
+    
+    // MARK: - Partner Polling
+    //
+    // Checks CKShare participants every 5 seconds.
+    // When a second participant appears with .accepted status → partner joined.
+    
+    func startPollingForPartner() {
+        stopPolling()
+        print("[Wisped] 🔄 Starting partner poll...")
+        
+        DispatchQueue.main.async {
+            self.pollTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+                guard let self = self else { return }
+                Task { await self.checkForPartner() }
+            }
+        }
+        
+        // Also check immediately
+        Task { await checkForPartner() }
+    }
+    
+    func stopPolling() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+    
+    
+    
+    @MainActor
+    private func checkForPartner() async {
+        guard linkState == .waitingForPartner else {
+            stopPolling()
+            return
+        }
+        
+        do {
+            let ckManager = CloudKitManager.shared
+            
+            // Fetch the zone-wide share directly by its well-known record name
+            let share = try await ckManager.fetchZoneShare()
+            
+            // Check participants — owner is always there, look for a second one
+            let myRecordName = WispedConstants.sharedDefaults.string(
+                forKey: WispedConstants.DefaultsKey.currentUserRecordName
+            ) ?? ""
+
+            print("[Wisped] 🔄 Poll: myRecordName = \(myRecordName)")
+            print("[Wisped] 🔄 Poll: total participants = \(share.participants.count)")
+            for p in share.participants {
+                let pid = p.userIdentity.userRecordID?.recordName ?? "nil"
+                let role = p.role.rawValue
+                let status = p.acceptanceStatus.rawValue
+                print("[Wisped] 🔄   participant: \(pid) role=\(role) status=\(status)")
+            }
+            
+            let acceptedParticipants = share.participants.filter {
+                $0.acceptanceStatus == .accepted &&
+                $0.role != .owner
+            }
+            
+            print("[Wisped] 🔄 Poll: \(acceptedParticipants.count) accepted participant(s)")
+            
+            if !acceptedParticipants.isEmpty {
+                // Partner joined!
+                print("[Wisped] ✅ Partner detected! Transitioning to linked.")
+                stopPolling()
+                
+                // Now mark as fully linked
+                WispedConstants.sharedDefaults.set(true, forKey: WispedConstants.DefaultsKey.isLinked)
+                WispedConstants.sharedDefaults.removeObject(forKey: WispedConstants.DefaultsKey.isWaitingForPartner)
+                WispedConstants.sharedDefaults.removeObject(forKey: WispedConstants.DefaultsKey.pendingShareURL)
+                WispedConstants.sharedDefaults.synchronize()
+                
+                // Briefly show the "partner joined" state before transitioning
+                partnerJoined = true
+                
+                // Discover partner name
+                await ckManager.discoverPartnerName()
+                
+                // Subscribe to changes
+                try? await ckManager.subscribeToChanges()
+                
+                // Fire local notification
+                postPartnerJoinedNotification()
+                
+                // Short delay so user sees the confirmation
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                
+                linkState = .linked
+                partnerJoined = false
+            }
+            
+        } catch {
+            print("[Wisped] 🔄 Poll error: \(error)")
+        }
+    }
+    
+    private func postPartnerJoinedNotification() {
+        let partnerName = WispedConstants.sharedDefaults.string(
+            forKey: WispedConstants.DefaultsKey.partnerName
+        )
+        
+        let content = UNMutableNotificationContent()
+        content.title = "Partner joined! 🎉"
+        if let name = partnerName {
+            content.body = "\(name) is now connected. Start sending wisps!"
+        } else {
+            content.body = "Your partner is now connected. Start sending wisps!"
+        }
+        content.sound = .default
+        
+        let request = UNNotificationRequest(
+            identifier: "wisped_partner_joined",
+            content: content,
+            trigger: nil
+        )
+        
+        UNUserNotificationCenter.current().add(request) { error in
+            if let error = error {
+                print("[Wisped] Partner joined notification error: \(error)")
+            }
+        }
     }
     
     // MARK: - Zone Preparation
@@ -116,36 +309,25 @@ final class LinkingManager: NSObject, ObservableObject {
     
     // MARK: - Create Zone-Wide Share
     //
-    // KEY CHANGE: Uses CKShare(recordZoneID:) instead of CKShare(rootRecord:)
-    // This shares the ENTIRE zone, so ALL records (SharedList + Tasks) are accessible
-    // to the participant. Without this, only the root record is shared.
+    // NOTE: Does NOT set isLinked = true anymore.
+    // That only happens when a partner is confirmed via polling.
     
     private func createZoneWideShare() async throws -> URL {
         let ckManager = CloudKitManager.shared
         let zoneID = ckManager.sharedZoneID
         
-        // Create the SharedList record
         let listModel = SharedListModel(ownerName: "Me")
         let listRecord = listModel.toCKRecord(in: zoneID)
         
-        // Create ZONE-WIDE share (not record-based)
         let share = CKShare(recordZoneID: zoneID)
         
-        // Customize the sharing card appearance
         share[CKShare.SystemFieldKey.title] = "Wisped" as CKRecordValue
-        share[CKShare.SystemFieldKey.shareType] = "Turn your messages into shared to-dos" as CKRecordValue
-        
-        // Add app icon as thumbnail if available
-        if let iconImage = UIImage(named: "AppIcon"),
-           let imageData = iconImage.pngData() {
-            share[CKShare.SystemFieldKey.thumbnailImageData] = imageData as CKRecordValue
-        }
+        share[CKShare.SystemFieldKey.shareType] = "Turn conversations into shared tasks" as CKRecordValue
         
         share.publicPermission = .readWrite
         
         print("[Wisped] Saving list record + zone-wide share...")
         
-        // Save both in one operation
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let operation = CKModifyRecordsOperation(
                 recordsToSave: [listRecord, share],
@@ -156,7 +338,7 @@ final class LinkingManager: NSObject, ObservableObject {
             operation.perRecordSaveBlock = { recordID, result in
                 switch result {
                 case .success:
-                    print("[Wisped] Saved: \(recordID.recordName) (type: \(recordID.zoneID))")
+                    print("[Wisped] Saved: \(recordID.recordName)")
                 case .failure(let error):
                     print("[Wisped] Save FAILED: \(recordID.recordName) — \(error)")
                 }
@@ -176,12 +358,11 @@ final class LinkingManager: NSObject, ObservableObject {
         
         print("[Wisped] ✅ Zone-wide share created")
         
-        // Persist the list record name
+        // Persist the list record name (but NOT isLinked)
         WispedConstants.sharedDefaults.set(
             listRecord.recordID.recordName,
             forKey: WispedConstants.DefaultsKey.sharedListRecordName
         )
-        WispedConstants.sharedDefaults.set(true, forKey: WispedConstants.DefaultsKey.isLinked)
         WispedConstants.sharedDefaults.synchronize()
         
         guard let url = share.url else {
@@ -212,7 +393,6 @@ final class LinkingManager: NSObject, ObservableObject {
             applicationActivities: nil
         )
         
-        // Exclude irrelevant share destinations
         activityVC.excludedActivityTypes = [
             .addToReadingList,
             .assignToContact,
@@ -236,9 +416,8 @@ final class LinkingManager: NSObject, ObservableObject {
             } else if let error = error {
                 print("[Wisped] Share error: \(error)")
             } else {
-                print("[Wisped] Share sheet dismissed")
+                print("[Wisped] Share sheet dismissed (user can resend later)")
             }
-            // Already linked regardless — share exists in CloudKit
         }
         
         topVC.present(activityVC, animated: true) {
@@ -273,6 +452,9 @@ final class LinkingManager: NSObject, ObservableObject {
     
     func unlink() {
         print("[Wisped] Unlinking...")
+        stopPolling()
+        pendingShareURL = nil
+        WispedConstants.sharedDefaults.removeObject(forKey: WispedConstants.DefaultsKey.isWaitingForPartner)
         CloudKitManager.shared.clearLocalLinkingState()
         linkState = .notLinked
     }
@@ -283,19 +465,24 @@ final class LinkingManager: NSObject, ObservableObject {
         guard linkState == .linked else { return }
         
         do {
-            let records = try await CloudKitManager.shared.fetchRecords(
-                ofType: WispedConstants.RecordType.sharedList
-            )
-            if records.isEmpty {
-                print("[Wisped] Verify: No SharedList found — unlinking")
-                await MainActor.run { self.unlink() }
-            } else {
-                print("[Wisped] Verify: Link valid ✅ (\(records.count) list(s))")
+            // Check if the zone share still exists and is accessible
+            let share = try await CloudKitManager.shared.fetchZoneShare()
+            
+            let hasPartner = share.participants.contains {
+                $0.acceptanceStatus == .accepted && $0.role != .owner
             }
+            
+            if hasPartner {
+                print("[Wisped] Verify: Link valid ✅")
+            } else {
+                print("[Wisped] Verify: No accepted partner found — unlinking")
+                await MainActor.run { self.unlink() }
+            }
+            
         } catch {
             print("[Wisped] Verify failed: \(error)")
             if let ckError = error as? CKError,
-               ckError.code == .zoneNotFound {
+               ckError.code == .zoneNotFound || ckError.code == .unknownItem {
                 await MainActor.run { self.unlink() }
             }
         }

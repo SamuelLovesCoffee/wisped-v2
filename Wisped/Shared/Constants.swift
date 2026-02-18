@@ -115,6 +115,12 @@ enum WispedConstants {
         
         /// Prefix for caching transcript bubble status in UserDefaults
         static let bubbleStatusPrefix = "wisped_bubble_"
+        
+        /// Whether the user has sent an invite and is waiting for partner to accept
+        static let isWaitingForPartner = "wisped_isWaitingForPartner"
+        
+        /// The pending CKShare URL string — stored so user can resend the invite
+        static let pendingShareURL = "wisped_pendingShareURL"
     }
     
     // MARK: - Messages Extension

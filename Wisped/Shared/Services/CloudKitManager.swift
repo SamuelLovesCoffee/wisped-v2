@@ -49,7 +49,6 @@ final class CloudKitManager {
             ), !stored.isEmpty {
                 ownerName = stored
             } else {
-                // This should never happen — if it does, acceptShare didn't store the owner
                 print("[Wisped] ⚠️ CRITICAL: Participant has no stored zone owner! Falling back to __defaultOwner__ which WILL fail.")
                 print("[Wisped] ⚠️ isZoneOwner=\(isZoneOwner), isLinked=\(WispedConstants.sharedDefaults.bool(forKey: WispedConstants.DefaultsKey.isLinked))")
                 ownerName = CKCurrentUserDefaultName
@@ -101,7 +100,6 @@ final class CloudKitManager {
         let zone = CKRecordZone(zoneName: WispedConstants.sharedZoneName)
         let savedZone = try await container.privateCloudDatabase.save(zone)
         
-        // Get the actual user record name (not __defaultOwner__)
         let actualRecordName = try await fetchCurrentUserRecordName()
         
         WispedConstants.sharedDefaults.set(savedZone.zoneID.zoneName, forKey: WispedConstants.DefaultsKey.sharedZoneID)
@@ -112,6 +110,24 @@ final class CloudKitManager {
         
         print("[Wisped] Zone created — name: \(savedZone.zoneID.zoneName), actualOwner: \(actualRecordName)")
         return savedZone
+    }
+    
+    // MARK: - Zone Share Helper
+    //
+    // Zone-wide shares (CKShare(recordZoneID:)) are NOT attached to individual records.
+    // The share lives as a standalone record with the well-known name "cloudkit.zoneshare".
+    // Always use this method to fetch the CKShare — never use listRecord.share.
+    
+    func fetchZoneShare() async throws -> CKShare {
+        let zoneID = sharedZoneID
+        let db = activeDatabase
+        let shareRecordID = CKRecord.ID(recordName: "cloudkit.zoneshare", zoneID: zoneID)
+        
+        let shareRecord = try await db.record(for: shareRecordID)
+        guard let share = shareRecord as? CKShare else {
+            throw WispedError.invalidRecord
+        }
+        return share
     }
     
     // MARK: - Record Operations
@@ -161,9 +177,6 @@ final class CloudKitManager {
     }
     
     // MARK: - Accept Share (Participant)
-    //
-    // For zone-wide shares, we get the zone info from the CKShare record itself.
-    // Then we query the shared zone to find the SharedList record.
     
     func acceptShare(metadata: CKShare.Metadata) async throws {
         print("[Wisped] CloudKit acceptShare starting...")
@@ -185,14 +198,11 @@ final class CloudKitManager {
         
         print("[Wisped] CKAcceptSharesOperation succeeded")
         
-        // Resolve the actual owner record name — try multiple sources
         let shareRecordID = metadata.share.recordID
         let zoneID = shareRecordID.zoneID
         
         print("[Wisped] Zone from share.recordID — name: \(zoneID.zoneName), owner: \(zoneID.ownerName)")
         
-        // The owner name from the share might be __defaultOwner__ for zone-wide shares.
-        // Use ownerIdentity as the authoritative source for the actual record name.
         let actualOwner: String
         if let ownerRecordID = metadata.ownerIdentity.userRecordID {
             actualOwner = ownerRecordID.recordName
@@ -201,12 +211,10 @@ final class CloudKitManager {
             actualOwner = zoneID.ownerName
             print("[Wisped] Owner from share zoneID: \(actualOwner)")
         } else {
-            // Last resort — this shouldn't happen
             print("[Wisped] ⚠️ Could not determine actual owner name!")
             actualOwner = zoneID.ownerName
         }
         
-        // Build the correct zone ID with the actual owner name
         let resolvedZoneID = CKRecordZone.ID(zoneName: zoneID.zoneName, ownerName: actualOwner)
         
         print("[Wisped] Resolved zone — name: \(resolvedZoneID.zoneName), owner: \(resolvedZoneID.ownerName)")
@@ -252,13 +260,11 @@ final class CloudKitManager {
     func subscribeToChanges() async throws {
         let subscriptionID = "wisped-zone-changes"
         
-        // Check if subscription already exists
         do {
             _ = try await activeDatabase.subscription(for: subscriptionID)
             print("[Wisped] Subscription already exists ✅")
             return
         } catch {
-            // Subscription doesn't exist, create it
             print("[Wisped] Creating new subscription...")
         }
         
@@ -279,6 +285,8 @@ final class CloudKitManager {
     func clearLocalLinkingState() {
         let defaults = WispedConstants.sharedDefaults
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.isLinked)
+        defaults.removeObject(forKey: WispedConstants.DefaultsKey.isWaitingForPartner)   
+        defaults.removeObject(forKey: WispedConstants.DefaultsKey.pendingShareURL)
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.sharedListRecordName)
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.sharedZoneID)
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.sharedZoneOwnerName)
@@ -291,47 +299,22 @@ final class CloudKitManager {
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.knownTaskStates)
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.knownTaskTitles)
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.badgeCount)
+        defaults.synchronize()
     }
     
     // MARK: - Partner Discovery
+    //
+    // Uses fetchZoneShare() to get the zone-wide CKShare directly.
     
-    /// Attempt to discover partner's name from the CKShare participants.
-    /// Call after linking is established. Falls back gracefully if names aren't available.
     func discoverPartnerName() async {
         do {
-            // Fetch the share record from the zone
-            let zoneID = sharedZoneID
-            let db = activeDatabase
-            
-            // Query for the SharedList (which has the CKShare attached)
-            let predicate = NSPredicate(value: true)
-            let query = CKQuery(recordType: WispedConstants.RecordType.sharedList, predicate: predicate)
-            
-            let (results, _) = try await db.records(
-                matching: query,
-                inZoneWith: zoneID,
-                resultsLimit: 1
-            )
-            
-            guard let (_, result) = results.first,
-                  let listRecord = try? result.get(),
-                  let shareRef = listRecord.share else {
-                print("[Wisped] No share found on SharedList record")
-                return
-            }
-            
-            // Fetch the CKShare record itself
-            let shareRecord = try await db.record(for: shareRef.recordID)
-            guard let share = shareRecord as? CKShare else {
-                print("[Wisped] Could not cast to CKShare")
-                return
-            }
+            let share = try await fetchZoneShare()
             
             let myRecordName = WispedConstants.sharedDefaults.string(
                 forKey: WispedConstants.DefaultsKey.currentUserRecordName
             ) ?? ""
             
-            // Find the participant that isn't us
+            // Check all participants (owner + invited)
             let allParticipants = [share.owner] + share.participants
             for participant in allParticipants {
                 let participantID = participant.userIdentity.userRecordID?.recordName ?? ""

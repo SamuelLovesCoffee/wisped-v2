@@ -29,32 +29,7 @@ class MessagesViewController: MSMessagesAppViewController {
     
     override func didSelect(_ message: MSMessage, conversation: MSConversation) {
         super.didSelect(message, conversation: conversation)
-        
-        if presentationStyle == .transcript {
-            if let url = message.url,
-               let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-                let params = extractMessageParams(from: components)
-                let currentUser = WispedConstants.sharedDefaults.string(
-                    forKey: WispedConstants.DefaultsKey.currentUserRecordName
-                ) ?? ""
-                let isOwnWisp = (params.createdBy == currentUser) && !currentUser.isEmpty
-                let cachedStatus: String? = {
-                    guard let rn = params.recordName else { return nil }
-                    return WispedConstants.sharedDefaults.string(
-                        forKey: WispedConstants.DefaultsKey.bubbleStatusPrefix + rn
-                    )
-                }()
-                let effectiveAction = cachedStatus ?? params.action
-                
-                let isResolved = effectiveAction == "accepted" || effectiveAction == "rejected" || effectiveAction == "completed"
-                if isResolved || isOwnWisp {
-                    openMainApp()
-                    return
-                }
-            }
-        } else {
-            configureView(for: conversation, selectedMessage: message)
-        }
+        configureView(for: conversation, selectedMessage: message)
     }
     
     override func didTransition(to presentationStyle: MSMessagesAppPresentationStyle) {
@@ -141,6 +116,7 @@ class MessagesViewController: MSMessagesAppViewController {
                 taskTitle: params.title,
                 status: effectiveAction,
                 isOwnWisp: isOwnWisp,
+                hasAttachment: params.hasAttachment,
                 onAccept: { [weak self] in
                     self?.handleBubbleAccept(params: params)
                 },
@@ -182,6 +158,7 @@ class MessagesViewController: MSMessagesAppViewController {
                     taskTitle: params.title,
                     currentStatus: effectiveAction,
                     isOwnWisp: isOwnWisp,
+                    hasAttachment: params.hasAttachment,
                     onAccept: { [weak self] in
                         self?.handleAccept(params: params, conversation: conversation)
                     },
@@ -216,7 +193,8 @@ class MessagesViewController: MSMessagesAppViewController {
                 print("[Wisped] Extension: sending wisp '\(title)'\(photoURL != nil ? " with photo" : "")")
                 
                 let task = try await TaskStore.shared.createTaskForPartner(title: title, photoURL: photoURL)
-                let message = composeLiveMessage(for: task, action: "created")
+                let hasAttachment = photoURL != nil
+                let message = composeLiveMessage(for: task, action: "created", hasAttachment: hasAttachment)
                 
                 try await conversation.insert(message)
                 
@@ -349,12 +327,14 @@ class MessagesViewController: MSMessagesAppViewController {
     
     // MARK: - Message Composition (LiveLayout)
     
-    private func composeLiveMessage(for task: WispTask, action: String) -> MSMessage {
+    private func composeLiveMessage(for task: WispTask, action: String, hasAttachment: Bool = false) -> MSMessage {
         let message = MSMessage()
         
         let templateLayout = MSMessageTemplateLayout()
         templateLayout.caption = task.title
-        templateLayout.subcaption = NSLocalizedString("bubble.tap_to_respond", comment: "Tap to respond")
+        templateLayout.subcaption = hasAttachment
+            ? "📎 " + NSLocalizedString("bubble.tap_to_respond", comment: "Tap to respond")
+            : NSLocalizedString("bubble.tap_to_respond", comment: "Tap to respond")
         
         let liveLayout = MSMessageLiveLayout(alternateLayout: templateLayout)
         message.layout = liveLayout
@@ -365,7 +345,7 @@ class MessagesViewController: MSMessagesAppViewController {
         ) ?? ""
         
         var components = URLComponents()
-        components.queryItems = [
+        var queryItems = [
             URLQueryItem(name: WispedConstants.MessageKey.recordName, value: task.id),
             URLQueryItem(name: WispedConstants.MessageKey.zoneName, value: ckManager.sharedZoneID.zoneName),
             URLQueryItem(name: WispedConstants.MessageKey.zoneOwnerName, value: ckManager.actualOwnerRecordName),
@@ -373,6 +353,10 @@ class MessagesViewController: MSMessagesAppViewController {
             URLQueryItem(name: WispedConstants.MessageKey.action, value: action),
             URLQueryItem(name: WispedConstants.MessageKey.createdBy, value: currentUser)
         ]
+        if hasAttachment {
+            queryItems.append(URLQueryItem(name: "hasAttachment", value: "true"))
+        }
+        components.queryItems = queryItems
         message.url = components.url
         
         return message
@@ -440,6 +424,7 @@ class MessagesViewController: MSMessagesAppViewController {
         var title: String
         var action: String?
         var createdBy: String?
+        var hasAttachment: Bool
     }
     
     private func extractMessageParams(from components: URLComponents) -> MessageParams {
@@ -450,7 +435,8 @@ class MessagesViewController: MSMessagesAppViewController {
             zoneOwnerName: items.first(where: { $0.name == WispedConstants.MessageKey.zoneOwnerName })?.value,
             title: items.first(where: { $0.name == WispedConstants.MessageKey.taskTitle })?.value ?? "Task",
             action: items.first(where: { $0.name == WispedConstants.MessageKey.action })?.value,
-            createdBy: items.first(where: { $0.name == WispedConstants.MessageKey.createdBy })?.value
+            createdBy: items.first(where: { $0.name == WispedConstants.MessageKey.createdBy })?.value,
+            hasAttachment: items.first(where: { $0.name == "hasAttachment" })?.value == "true"
         )
     }
     
@@ -480,8 +466,6 @@ extension Color {
 
 // MARK: - Photo File Helper
 
-/// Saves photo data to a temp file in the App Group container for CKAsset upload.
-/// Returns the file URL, or nil on failure.
 func savePhotoToTempFile(_ data: Data) -> URL? {
     guard let containerURL = FileManager.default.containerURL(
         forSecurityApplicationGroupIdentifier: WispedConstants.appGroupID
@@ -503,6 +487,21 @@ func savePhotoToTempFile(_ data: Data) -> URL? {
     }
 }
 
+// MARK: - Resize Helper (free function)
+
+private func resizeImage(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+    let size = image.size
+    guard max(size.width, size.height) > maxDimension else { return image }
+    
+    let scale = maxDimension / max(size.width, size.height)
+    let newSize = CGSize(width: size.width * scale, height: size.height * scale)
+    
+    let renderer = UIGraphicsImageRenderer(size: newSize)
+    return renderer.image { _ in
+        image.draw(in: CGRect(origin: .zero, size: newSize))
+    }
+}
+
 // MARK: - Transcript Bubble View (rendered inside message bubbles)
 
 struct TranscriptBubbleView: View {
@@ -510,6 +509,7 @@ struct TranscriptBubbleView: View {
     let taskTitle: String
     let status: String?
     let isOwnWisp: Bool
+    let hasAttachment: Bool
     let onAccept: () -> Void
     let onReject: () -> Void
     let onOpenApp: () -> Void
@@ -531,21 +531,34 @@ struct TranscriptBubbleView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
     
+    // MARK: - Pending (accept/reject pill buttons)
+    
     private var pendingContent: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(taskTitle)
-                .font(.subheadline.weight(.medium))
-                .lineLimit(2)
+            HStack(spacing: 4) {
+                Text(taskTitle)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(2)
+                
+                if hasAttachment {
+                    Image(systemName: "paperclip")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
             
             HStack(spacing: 8) {
                 Button(action: onAccept) {
-                    Text(NSLocalizedString("bubble.accept_button", comment: "👍 I'll do it"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color(.systemGray))
-                        .cornerRadius(14)
+                    Label(
+                        NSLocalizedString("bubble.accept_button", comment: "I'll do it"),
+                        systemImage: "hand.thumbsup.fill"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color(.systemGray))
+                    .cornerRadius(14)
                 }
                 .buttonStyle(.plain)
                 
@@ -563,35 +576,55 @@ struct TranscriptBubbleView: View {
         }
     }
     
+    // MARK: - Resolved (status + tap to open)
+    
     private var resolvedContent: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(taskTitle)
-                .font(.subheadline.weight(.medium))
-                .lineLimit(2)
+            HStack(spacing: 4) {
+                Text(taskTitle)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(2)
+                
+                if hasAttachment {
+                    Image(systemName: "paperclip")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
             
-            if status == "accepted" || status == "completed" {
-                Label(
-                    NSLocalizedString("status.accepted", comment: "Accepted"),
-                    systemImage: "checkmark.circle.fill"
-                )
-                .font(.caption.weight(.medium))
-                .foregroundColor(.green)
+            HStack(spacing: 0) {
+                if status == "accepted" || status == "completed" {
+                    Label(
+                        NSLocalizedString("status.accepted", comment: "Accepted"),
+                        systemImage: "checkmark.circle.fill"
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.green)
+                    
+                } else if status == "rejected" {
+                    Label(
+                        NSLocalizedString("status.declined", comment: "Declined"),
+                        systemImage: "xmark.circle.fill"
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.red)
+                    
+                } else if isOwnWisp {
+                    Label(
+                        NSLocalizedString("status.sent", comment: "Sent"),
+                        systemImage: "paperplane.fill"
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.secondary)
+                }
                 
-            } else if status == "rejected" {
-                Label(
-                    NSLocalizedString("status.declined", comment: "Declined"),
-                    systemImage: "xmark.circle.fill"
-                )
-                .font(.caption.weight(.medium))
-                .foregroundColor(.red)
+                Text(" · ")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
                 
-            } else if isOwnWisp {
-                Label(
-                    NSLocalizedString("status.sent", comment: "Sent"),
-                    systemImage: "paperplane.fill"
-                )
-                .font(.caption.weight(.medium))
-                .foregroundColor(.secondary)
+                Text(NSLocalizedString("Tap to open app", comment: "Tap to open app"))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
         }
     }
@@ -661,7 +694,6 @@ struct ComposeWispView: View {
             
             // Compose row
             HStack(spacing: 8) {
-                // Photo picker button
                 PhotosPicker(
                     selection: $selectedPhotoItem,
                     matching: .images,
@@ -705,7 +737,6 @@ struct ComposeWispView: View {
         guard !title.isEmpty, !isSending else { return }
         isSending = true
         
-        // Save photo to temp file for CKAsset if attached
         var photoURL: URL? = nil
         if let photoData = attachedPhotoData {
             photoURL = savePhotoToTempFile(photoData)
@@ -727,7 +758,6 @@ struct ComposeWispView: View {
                         return
                     }
                     
-                    // Compress to JPEG for upload (max ~1MB)
                     let maxDimension: CGFloat = 1600
                     let resized = resizeImage(uiImage, maxDimension: maxDimension)
                     if let jpegData = resized.jpegData(compressionQuality: 0.7) {
@@ -744,25 +774,12 @@ struct ComposeWispView: View {
     }
 }
 
-/// Resize image to fit within maxDimension while preserving aspect ratio
-private func resizeImage(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
-    let size = image.size
-    guard max(size.width, size.height) > maxDimension else { return image }
-    
-    let scale = maxDimension / max(size.width, size.height)
-    let newSize = CGSize(width: size.width * scale, height: size.height * scale)
-    
-    let renderer = UIGraphicsImageRenderer(size: newSize)
-    return renderer.image { _ in
-        image.draw(in: CGRect(origin: .zero, size: newSize))
-    }
-}
-
 struct ReceivedWispView: View {
     
     let taskTitle: String
     let currentStatus: String?
     let isOwnWisp: Bool
+    let hasAttachment: Bool
     let onAccept: () -> Void
     let onReject: () -> Void
     let onOpenApp: () -> Void
@@ -773,10 +790,18 @@ struct ReceivedWispView: View {
         VStack(spacing: 16) {
             Spacer()
             
-            Text(taskTitle)
-                .font(.headline)
-                .multilineTextAlignment(.center)
-                .lineLimit(3)
+            HStack(spacing: 4) {
+                Text(taskTitle)
+                    .font(.headline)
+                    .lineLimit(3)
+                
+                if hasAttachment {
+                    Image(systemName: "paperclip")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .multilineTextAlignment(.center)
             
             if currentStatus == "accepted" || currentStatus == "completed" {
                 Label(
@@ -814,13 +839,16 @@ struct ReceivedWispView: View {
                         isProcessing = true
                         onAccept()
                     } label: {
-                        Text(NSLocalizedString("bubble.accept_button", comment: "👍 I'll do it"))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.white)
-                            .frame(maxWidth: 200)
-                            .padding(.vertical, 10)
-                            .background(Color(.systemGray))
-                            .cornerRadius(20)
+                        Label(
+                            NSLocalizedString("bubble.accept_button", comment: "I'll do it"),
+                            systemImage: "hand.thumbsup.fill"
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: 200)
+                        .padding(.vertical, 10)
+                        .background(Color.green.opacity(0.85))
+                        .cornerRadius(20)
                     }
                     .buttonStyle(.plain)
                     

@@ -25,6 +25,9 @@ struct ContentView: View {
             } else if linkingManager.linkState == .linked {
                 // Linked — show main task interface
                 TaskListView()
+            } else if linkingManager.linkState == .waitingForPartner {
+                // Invite sent — waiting for partner to accept
+                WaitingForPartnerView()
             } else {
                 // Not linked — show linking screen
                 LinkingView()

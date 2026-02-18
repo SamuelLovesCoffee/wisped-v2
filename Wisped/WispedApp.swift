@@ -59,8 +59,8 @@ struct WispedApp: App {
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {
                         Task {
+                            await linkingManager.verifyLinkStatus()
                             await taskStore.fetchTasks()
-                            // Clear badge after user sees the updated list
                             taskStore.clearBadge()
                         }
                     }
@@ -136,6 +136,12 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         config.delegateClass = WispedSceneDelegate.self
         print("[Wisped] Scene configuration created with WispedSceneDelegate")
         return config
+    }
+    
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        Task {
+            await LinkingManager.shared.verifyLinkStatus()
+        }
     }
     
     // Path 4: AppDelegate level share acceptance (may not fire with scenes, but just in case)

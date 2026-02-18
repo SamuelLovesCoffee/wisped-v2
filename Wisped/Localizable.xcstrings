@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    " · " : {
+
+    },
     "%lld" : {
 
     },
@@ -34,7 +37,7 @@
       }
     },
     "action.cancel" : {
-      "comment" : "Cancel",
+      "comment" : "Cancel\nKeep Waiting",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -382,30 +385,30 @@
       }
     },
     "bubble.accept_button" : {
-      "comment" : "👍 I'll do it",
+      "comment" : "I'll do it",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "👍 Mach ich"
+            "value" : "Mach ich"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "👍 I'll do it"
+            "value" : "I'll do it"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "👍 Je m'en charge"
+            "value" : "Je m'en charge"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "👍 Ci penso io"
+            "value" : "Ci penso io"
           }
         }
       }
@@ -943,25 +946,25 @@
       "localizations" : {
         "de" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Verwandle Gespräche in geteilte Aufgaben"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Turn your messages into shared to-dos"
+            "value" : "Turn conversations into shared tasks"
           }
         },
         "fr" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Transformez vos conversations en tâches partagées"
           }
         },
         "it" : {
           "stringUnit" : {
-            "state" : "needs_review",
+            "state" : "translated",
             "value" : "Trasforma le conversazioni in attività condivise"
           }
         }
@@ -1875,6 +1878,9 @@
         }
       }
     },
+    "Tap to open app" : {
+      "comment" : "Tap to open app"
+    },
     "task.partner_sent" : {
       "comment" : "Partner sent",
       "localizations" : {
@@ -1958,6 +1964,325 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Segnato come completato"
+          }
+        }
+      }
+    },
+    "waiting.cancel" : {
+      "comment" : "Cancel & Start Over",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abbrechen und neu starten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel & Start Over"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annuler et recommencer"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annulla e ricomincia"
+          }
+        }
+      }
+    },
+    "waiting.cancel_confirm_message" : {
+      "comment" : "This will delete your invite. You'll need to create a new one.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dadurch wird deine Einladung gelöscht. Du musst eine neue erstellen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This will delete your invite. You'll need to create a new one."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cela supprimera votre invitation. Vous devrez en créer une nouvelle."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo eliminerà il tuo invito. Dovrai crearne uno nuovo."
+          }
+        }
+      }
+    },
+    "waiting.cancel_confirm_title" : {
+      "comment" : "Cancel Linking?",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verbindung abbrechen?"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel Linking?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annuler la connexion ?"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annullare il collegamento?"
+          }
+        }
+      }
+    },
+    "waiting.cancel_confirm_yes" : {
+      "comment" : "Yes, Cancel",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ja, abbrechen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yes, Cancel"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Oui, annuler"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sì, annulla"
+          }
+        }
+      }
+    },
+    "waiting.checking" : {
+      "comment" : "Checking for partner…",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suche nach Partner…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking for partner…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recherche du partenaire…"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ricerca del partner…"
+          }
+        }
+      }
+    },
+    "waiting.joined_message" : {
+      "comment" : "You're all set. Start sending wisps!",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alles bereit. Sende deinen ersten Wisp!"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You're all set. Start sending wisps!"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tout est prêt. Commencez à envoyer des wisps !"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tutto pronto. Inizia a inviare wisp!"
+          }
+        }
+      }
+    },
+    "waiting.joined_message_name" : {
+      "comment" : "%@ is now linked with you.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ ist jetzt mit dir verbunden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ is now linked with you."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ est maintenant connecté avec vous."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ è ora collegato con te."
+          }
+        }
+      }
+    },
+    "waiting.joined_title" : {
+      "comment" : "Partner connected!",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partner verbunden!"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partner connected!"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partenaire connecté !"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partner collegato!"
+          }
+        }
+      }
+    },
+    "waiting.resend" : {
+      "comment" : "Resend Invite",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einladung erneut senden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resend Invite"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Renvoyer l'invitation"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reinvia invito"
+          }
+        }
+      }
+    },
+    "waiting.subtitle" : {
+      "comment" : "Your invite link has been created. Once your partner taps it, you'll be connected automatically.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Einladungslink wurde erstellt. Sobald dein Partner ihn öffnet, werdet ihr automatisch verbunden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your invite link has been created. Once your partner taps it, you'll be connected automatically."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre lien d'invitation a été créé. Dès que votre partenaire l'ouvre, vous serez connectés automatiquement."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il tuo link di invito è stato creato. Quando il tuo partner lo apre, sarete collegati automaticamente."
+          }
+        }
+      }
+    },
+    "waiting.title" : {
+      "comment" : "Waiting for your partner",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Warten auf deinen Partner"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for your partner"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En attente de votre partenaire"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In attesa del tuo partner"
           }
         }
       }
