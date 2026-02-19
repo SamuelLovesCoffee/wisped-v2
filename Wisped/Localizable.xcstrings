@@ -1,8 +1,8 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "" : {
-      "comment" : "Tap for details"
+    "·" : {
+
     },
     "%lld" : {
 
@@ -531,8 +531,7 @@
       }
     },
     "bubble.tap_to_open" : {
-      "comment" : "Tap to open app",
-      "extractionState" : "stale",
+      "comment" : "Tap to open",
       "localizations" : {
         "de" : {
           "stringUnit" : {

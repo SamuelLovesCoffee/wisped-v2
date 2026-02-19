@@ -595,7 +595,7 @@ struct TranscriptBubbleView: View {
                 }
             }
             
-            HStack(spacing: 0) {
+            HStack(spacing: 4) {
                 if status == "accepted" || status == "completed" {
                     Label(
                         NSLocalizedString("status.accepted", comment: "Accepted"),
@@ -621,13 +621,16 @@ struct TranscriptBubbleView: View {
                     .foregroundColor(.secondary)
                 }
                 
-                Text("")
+                Text("·")
                     .font(.caption)
                     .foregroundColor(.secondary)
                 
-                Text(NSLocalizedString("", comment: "Tap for details"))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                Link(destination: URL(string: "\(WispedConstants.urlScheme)://open")!) {
+                    Text(NSLocalizedString("bubble.tap_to_open", comment: "Tap to open"))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .underline()
+                }
             }
         }
     }
@@ -874,9 +877,7 @@ struct ReceivedWispView: View {
     }
     
     private var openAppButton: some View {
-        Button {
-            onOpenApp()
-        } label: {
+        Link(destination: URL(string: "\(WispedConstants.urlScheme)://open")!) {
             Label(
                 NSLocalizedString("action.open_app", comment: "Open Wisped"),
                 systemImage: "arrow.up.forward.app"
@@ -888,6 +889,5 @@ struct ReceivedWispView: View {
             .background(Color.wispYellow)
             .cornerRadius(20)
         }
-        .buttonStyle(.plain)
     }
 }
