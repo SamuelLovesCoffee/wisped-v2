@@ -1,8 +1,8 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    " · " : {
-
+    "" : {
+      "comment" : "Tap for details"
     },
     "%lld" : {
 
@@ -500,6 +500,66 @@
         }
       }
     },
+    "bubble.tap_for_details" : {
+      "comment" : "Tap for details",
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tippen für Details"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap for details"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touchez pour les détails"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tocca per dettagli"
+          }
+        }
+      }
+    },
+    "bubble.tap_to_open" : {
+      "comment" : "Tap to open app",
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tippen zum Öffnen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap to open"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touchez pour ouvrir"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tocca per aprire"
+          }
+        }
+      }
+    },
     "bubble.tap_to_respond" : {
       "comment" : "Tap to respond",
       "localizations" : {
@@ -583,6 +643,93 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Invia un wisp…"
+          }
+        }
+      }
+    },
+    "disconnected.button" : {
+      "comment" : "Start Over",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neu starten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start Over"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recommencer"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ricomincia"
+          }
+        }
+      }
+    },
+    "disconnected.message" : {
+      "comment" : "Your partner is no longer connected. You can send a new invite to reconnect.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Partner ist nicht mehr verbunden. Du kannst eine neue Einladung senden, um euch erneut zu verbinden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your partner is no longer connected. You can send a new invite to reconnect."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre partenaire n'est plus connecté. Vous pouvez envoyer une nouvelle invitation pour vous reconnecter."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il tuo partner non è più connesso. Puoi inviare un nuovo invito per riconnetterti."
+          }
+        }
+      }
+    },
+    "disconnected.title" : {
+      "comment" : "Partner disconnected",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partner getrennt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partner disconnected"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partenaire déconnecté"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partner disconnesso"
           }
         }
       }
@@ -946,25 +1093,25 @@
       "localizations" : {
         "de" : {
           "stringUnit" : {
-            "state" : "translated",
+            "state" : "needs_review",
             "value" : "Verwandle Gespräche in geteilte Aufgaben"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Turn conversations into shared tasks"
+            "value" : "Turn your messages into shared to-dos"
           }
         },
         "fr" : {
           "stringUnit" : {
-            "state" : "translated",
+            "state" : "needs_review",
             "value" : "Transformez vos conversations en tâches partagées"
           }
         },
         "it" : {
           "stringUnit" : {
-            "state" : "translated",
+            "state" : "needs_review",
             "value" : "Trasforma le conversazioni in attività condivise"
           }
         }
@@ -1877,9 +2024,6 @@
           }
         }
       }
-    },
-    "Tap to open app" : {
-      "comment" : "Tap to open app"
     },
     "task.partner_sent" : {
       "comment" : "Partner sent",

@@ -1,6 +1,5 @@
 // LinkingView.swift
 // Target Membership: WispedApp
-// v1.1 — Localized
 
 import SwiftUI
 
@@ -22,18 +21,18 @@ struct LinkingView: View {
                 Text(NSLocalizedString("linking.title", comment: "Wisped"))
                     .font(.largeTitle.bold())
                 
-                Text(NSLocalizedString("linking.subtitle", comment: "Turn your messages into shared to-dos"))
+                Text(NSLocalizedString("linking.subtitle", comment: ""))
                     .font(.title3)
                     .foregroundColor(.secondary)
             }
             
             VStack(spacing: 8) {
-                Text(NSLocalizedString("linking.prompt", comment: "Link with your partner to start sharing."))
+                Text(NSLocalizedString("linking.prompt", comment: ""))
                     .font(.body)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
                 
-                Text(NSLocalizedString("linking.method", comment: "Send an invite via Messages or AirDrop."))
+                Text(NSLocalizedString("linking.method", comment: ""))
                     .font(.callout)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)

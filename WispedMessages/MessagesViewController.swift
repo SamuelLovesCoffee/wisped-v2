@@ -29,6 +29,12 @@ class MessagesViewController: MSMessagesAppViewController {
     
     override func didSelect(_ message: MSMessage, conversation: MSConversation) {
         super.didSelect(message, conversation: conversation)
+        
+        // From transcript, request compact mode where "Open Wisped" button works
+        if presentationStyle == .transcript {
+            requestPresentationStyle(.compact)
+        }
+        
         configureView(for: conversation, selectedMessage: message)
     }
     
@@ -519,10 +525,7 @@ struct TranscriptBubbleView: View {
             if (status == nil || status == "created") && !isOwnWisp {
                 pendingContent
             } else {
-                Button(action: onOpenApp) {
-                    resolvedContent
-                }
-                .buttonStyle(.plain)
+                resolvedContent
             }
         }
         .padding(.horizontal, 12)
@@ -576,7 +579,7 @@ struct TranscriptBubbleView: View {
         }
     }
     
-    // MARK: - Resolved (status + tap to open)
+    // MARK: - Resolved (status display — tapping the bubble opens compact mode via didSelect)
     
     private var resolvedContent: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -618,11 +621,11 @@ struct TranscriptBubbleView: View {
                     .foregroundColor(.secondary)
                 }
                 
-                Text(" · ")
+                Text("")
                     .font(.caption)
                     .foregroundColor(.secondary)
                 
-                Text(NSLocalizedString("Tap to open app", comment: "Tap to open app"))
+                Text(NSLocalizedString("", comment: "Tap for details"))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }

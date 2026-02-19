@@ -280,12 +280,97 @@ final class CloudKitManager {
         _ = try await activeDatabase.save(subscription)
     }
     
-    // MARK: - Unlink
+    // MARK: - Unlink (CloudKit cleanup)
+    
+    /// Performs server-side cleanup so the partner's app can detect the departure.
+    /// - Owner: deletes the entire zone (cascades share + all records)
+    /// - Participant: sets `departedBy` on the SharedList record so the owner can detect it.
+    ///   Creating a new record type from the shared DB would fail (schema auto-creation
+    ///   only works from the private DB), so we modify the existing SharedList instead.
+    /// All parameters are captured before local state is cleared to avoid race conditions.
+    func performCloudKitUnlink(
+        wasOwner: Bool,
+        myRecordName: String,
+        zoneID: CKRecordZone.ID,
+        database: CKDatabase
+    ) async {
+        if wasOwner {
+            // Owner path: delete the zone — participant's fetchZoneShare() will fail with zoneNotFound
+            let db = container.privateCloudDatabase
+            let ownerZoneID = CKRecordZone.ID(
+                zoneName: WispedConstants.sharedZoneName,
+                ownerName: CKCurrentUserDefaultName
+            )
+            do {
+                try await db.deleteRecordZone(withID: ownerZoneID)
+                print("[Wisped] ✅ Zone deleted on unlink (owner)")
+            } catch let error as CKError where error.code == .zoneNotFound {
+                print("[Wisped] Zone already gone (owner unlink)")
+            } catch {
+                print("[Wisped] ⚠️ Zone delete on unlink failed: \(error)")
+            }
+        } else {
+            // Participant path: stamp the SharedList record with departedBy field.
+            // The owner's verifyLinkStatus() checks for this field on every foreground.
+            do {
+                let query = CKQuery(
+                    recordType: WispedConstants.RecordType.sharedList,
+                    predicate: NSPredicate(value: true)
+                )
+                let (results, _) = try await database.records(
+                    matching: query,
+                    inZoneWith: zoneID,
+                    resultsLimit: 1
+                )
+                
+                if let (_, result) = results.first,
+                   let listRecord = try? result.get() {
+                    listRecord[WispedConstants.SharedListField.departedBy] = myRecordName as CKRecordValue
+                    _ = try await database.save(listRecord)
+                    print("[Wisped] ✅ SharedList stamped with departedBy (participant unlink)")
+                } else {
+                    print("[Wisped] ⚠️ No SharedList found to stamp departure")
+                }
+            } catch {
+                print("[Wisped] ⚠️ Participant departure stamp failed: \(error)")
+            }
+        }
+    }
+    
+    // MARK: - Clear Local State
+    
+    /// Checks the SharedList record for a `departedBy` field, set by a departing participant.
+    /// Returns true if the partner has signaled departure.
+    func checkForPartnerDeparture() async -> Bool {
+        do {
+            let query = CKQuery(
+                recordType: WispedConstants.RecordType.sharedList,
+                predicate: NSPredicate(value: true)
+            )
+            let (results, _) = try await activeDatabase.records(
+                matching: query,
+                inZoneWith: sharedZoneID,
+                resultsLimit: 1
+            )
+            
+            if let (_, result) = results.first,
+               let listRecord = try? result.get(),
+               let departedBy = listRecord[WispedConstants.SharedListField.departedBy] as? String,
+               !departedBy.isEmpty {
+                print("[Wisped] 🚨 Partner departure detected — departedBy: \(departedBy)")
+                return true
+            }
+            return false
+        } catch {
+            print("[Wisped] Departure check error: \(error)")
+            return false
+        }
+    }
     
     func clearLocalLinkingState() {
         let defaults = WispedConstants.sharedDefaults
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.isLinked)
-        defaults.removeObject(forKey: WispedConstants.DefaultsKey.isWaitingForPartner)   
+        defaults.removeObject(forKey: WispedConstants.DefaultsKey.isWaitingForPartner)
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.pendingShareURL)
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.sharedListRecordName)
         defaults.removeObject(forKey: WispedConstants.DefaultsKey.sharedZoneID)

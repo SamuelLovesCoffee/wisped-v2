@@ -22,6 +22,9 @@ struct ContentView: View {
             } else if let error = appState.iCloudError {
                 // iCloud unavailable
                 iCloudErrorView(message: error)
+            } else if linkingManager.partnerDisconnected {
+                // Partner broke the link
+                PartnerDisconnectedView()
             } else if linkingManager.linkState == .linked {
                 // Linked — show main task interface
                 TaskListView()
@@ -34,6 +37,7 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut, value: linkingManager.linkState)
+        .animation(.easeInOut, value: linkingManager.partnerDisconnected)
     }
     
     // MARK: - iCloud Error

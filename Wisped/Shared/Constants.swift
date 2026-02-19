@@ -36,6 +36,8 @@ enum WispedConstants {
         static let title = "title"
         static let createdAt = "createdAt"
         static let ownerName = "ownerName"
+        /// Set by a departing participant to signal they've left the shared zone
+        static let departedBy = "departedBy"
     }
     
     enum TaskField {

@@ -14,6 +14,7 @@ final class LinkingManager: NSObject, ObservableObject {
     @Published var isProcessing: Bool = false
     @Published var errorMessage: String?
     @Published var partnerJoined: Bool = false
+    @Published var partnerDisconnected: Bool = false
     
     enum LinkState: Equatable {
         case notLinked
@@ -322,7 +323,7 @@ final class LinkingManager: NSObject, ObservableObject {
         let share = CKShare(recordZoneID: zoneID)
         
         share[CKShare.SystemFieldKey.title] = "Wisped" as CKRecordValue
-        share[CKShare.SystemFieldKey.shareType] = "Turn conversations into shared tasks" as CKRecordValue
+        share[CKShare.SystemFieldKey.shareType] = "Turn your messages into shared to-dos" as CKRecordValue
         
         share.publicPermission = .readWrite
         
@@ -450,12 +451,36 @@ final class LinkingManager: NSObject, ObservableObject {
     
     // MARK: - Unlink
     
+    /// Full unlink: cleans up CloudKit (zone deletion or share departure) then clears local state.
+    /// Call from Settings when the user explicitly unlinks.
+    @MainActor
     func unlink() {
         print("[Wisped] Unlinking...")
         stopPolling()
+        
+        // Capture CloudKit context BEFORE clearing local state (avoids race condition)
+        let ckManager = CloudKitManager.shared
+        let wasOwner = ckManager.isZoneOwner
+        let capturedZoneID = ckManager.sharedZoneID
+        let capturedDB = ckManager.activeDatabase
+        let myRecordName = WispedConstants.sharedDefaults.string(
+            forKey: WispedConstants.DefaultsKey.currentUserRecordName
+        ) ?? ""
+        
+        // Fire-and-forget CloudKit cleanup so the partner can detect the departure
+        Task {
+            await ckManager.performCloudKitUnlink(
+                wasOwner: wasOwner,
+                myRecordName: myRecordName,
+                zoneID: capturedZoneID,
+                database: capturedDB
+            )
+        }
+        
+        // Immediately clear local state so the UI updates right away
         pendingShareURL = nil
         WispedConstants.sharedDefaults.removeObject(forKey: WispedConstants.DefaultsKey.isWaitingForPartner)
-        CloudKitManager.shared.clearLocalLinkingState()
+        ckManager.clearLocalLinkingState()
         linkState = .notLinked
     }
     
@@ -464,9 +489,22 @@ final class LinkingManager: NSObject, ObservableObject {
     func verifyLinkStatus() async {
         guard linkState == .linked else { return }
         
+        let ckManager = CloudKitManager.shared
+        
+        // First, check if the partner stamped the SharedList with departedBy (participant unlink path)
+        let partnerDeparted = await ckManager.checkForPartnerDeparture()
+        if partnerDeparted {
+            print("[Wisped] Verify: Partner departure stamp detected — unlinking")
+            await MainActor.run {
+                self.partnerDisconnected = true
+                self.unlink()
+            }
+            return
+        }
+        
+        // Then, check if the zone share is still valid (owner unlink path)
         do {
-            // Check if the zone share still exists and is accessible
-            let share = try await CloudKitManager.shared.fetchZoneShare()
+            let share = try await ckManager.fetchZoneShare()
             
             let hasPartner = share.participants.contains {
                 $0.acceptanceStatus == .accepted && $0.role != .owner
@@ -475,15 +513,46 @@ final class LinkingManager: NSObject, ObservableObject {
             if hasPartner {
                 print("[Wisped] Verify: Link valid ✅")
             } else {
-                print("[Wisped] Verify: No accepted partner found — unlinking")
-                await MainActor.run { self.unlink() }
+                print("[Wisped] Verify: No accepted partner found — partner disconnected")
+                await MainActor.run {
+                    self.partnerDisconnected = true
+                    self.unlink()
+                }
             }
             
         } catch {
             print("[Wisped] Verify failed: \(error)")
-            if let ckError = error as? CKError,
-               ckError.code == .zoneNotFound || ckError.code == .unknownItem {
-                await MainActor.run { self.unlink() }
+            let shouldUnlink: Bool
+            
+            if let ckError = error as? CKError {
+                switch ckError.code {
+                case .zoneNotFound, .unknownItem:
+                    // Zone was deleted (owner unlinked)
+                    print("[Wisped] Verify: Zone/share no longer exists — partner deleted it")
+                    shouldUnlink = true
+                case .participantMayNeedVerification:
+                    // Share access revoked
+                    print("[Wisped] Verify: Participant verification required — share revoked")
+                    shouldUnlink = true
+                case .permissionFailure:
+                    // No longer have access to the zone
+                    print("[Wisped] Verify: Permission denied — share no longer accessible")
+                    shouldUnlink = true
+                default:
+                    // Transient errors (network, etc.) — don't unlink
+                    print("[Wisped] Verify: Transient error \(ckError.code.rawValue) — keeping link")
+                    shouldUnlink = false
+                }
+            } else {
+                // Non-CK errors — don't unlink on transient failures
+                shouldUnlink = false
+            }
+            
+            if shouldUnlink {
+                await MainActor.run {
+                    self.partnerDisconnected = true
+                    self.unlink()
+                }
             }
         }
     }

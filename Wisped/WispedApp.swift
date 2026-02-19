@@ -55,12 +55,14 @@ struct WispedApp: App {
                         acceptShareFromURL(url)
                     }
                 }
-                // Refresh tasks and update badge when app comes to foreground
+                // Refresh on foreground: verify link, fetch tasks, clear badge
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {
                         Task {
                             await linkingManager.verifyLinkStatus()
-                            await taskStore.fetchTasks()
+                            if linkingManager.linkState == .linked {
+                                await taskStore.fetchTasks()
+                            }
                             taskStore.clearBadge()
                         }
                     }
@@ -136,12 +138,6 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         config.delegateClass = WispedSceneDelegate.self
         print("[Wisped] Scene configuration created with WispedSceneDelegate")
         return config
-    }
-    
-    func sceneDidBecomeActive(_ scene: UIScene) {
-        Task {
-            await LinkingManager.shared.verifyLinkStatus()
-        }
     }
     
     // Path 4: AppDelegate level share acceptance (may not fire with scenes, but just in case)
