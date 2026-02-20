@@ -1,7 +1,7 @@
 // TaskStore.swift
 // Shared between Wisped App and Messages Extension
 // Target Membership: WispedApp, WispedMessages
-// v1.1 — Reinstate, undo toast, accept/reject/complete notifications, photo attachments
+// v1.2 — Reinstate, undo toast, accept/reject/complete notifications, file attachments
 
 import Foundation
 import CloudKit
@@ -89,7 +89,7 @@ final class TaskStore: ObservableObject {
     // MARK: - Create Task
     
     @discardableResult
-    func createTask(title: String, assignedTo: String, photoURL: URL? = nil) async throws -> WispTask {
+    func createTask(title: String, assignedTo: String, attachmentURL: URL? = nil, attachmentName: String? = nil) async throws -> WispTask {
         let ckManager = CloudKitManager.shared
         let currentUser = try await ckManager.fetchCurrentUserRecordName()
         
@@ -104,11 +104,13 @@ final class TaskStore: ObservableObject {
             createdBy: currentUser,
             assignedTo: assignedTo,
             listRef: listRef,
-            photoFileURL: photoURL
+            attachmentFileURL: attachmentURL,
+            attachmentName: attachmentName
         )
         
         let record = task.toCKRecord()
-        print("[Wisped] Creating task '\(title)'\(photoURL != nil ? " with photo" : "") — zone: \(record.recordID.zoneID.zoneName), owner: \(record.recordID.zoneID.ownerName), DB: \(ckManager.isZoneOwner ? "private" : "shared")")
+        let attachInfo = attachmentURL != nil ? " with attachment '\(attachmentName ?? "file")'" : ""
+        print("[Wisped] Creating task '\(title)'\(attachInfo) — zone: \(record.recordID.zoneID.zoneName), owner: \(record.recordID.zoneID.ownerName), DB: \(ckManager.isZoneOwner ? "private" : "shared")")
         
         let savedRecord = try await ckManager.saveRecord(record)
         
@@ -117,15 +119,15 @@ final class TaskStore: ObservableObject {
         }
         
         self.tasks.insert(savedTask, at: 0)
-        print("[Wisped] Task created ✅: \(savedTask.id)\(savedTask.hasPhoto ? " (with photo)" : "")")
+        print("[Wisped] Task created ✅: \(savedTask.id)\(savedTask.hasAttachment ? " (with attachment)" : "")")
         
         return savedTask
     }
     
     @discardableResult
-    func createTaskForPartner(title: String, photoURL: URL? = nil) async throws -> WispTask {
+    func createTaskForPartner(title: String, attachmentURL: URL? = nil, attachmentName: String? = nil) async throws -> WispTask {
         _ = try await CloudKitManager.shared.fetchCurrentUserRecordName()
-        return try await createTask(title: title, assignedTo: "partner", photoURL: photoURL)
+        return try await createTask(title: title, assignedTo: "partner", attachmentURL: attachmentURL, attachmentName: attachmentName)
     }
     
     // MARK: - Update Status

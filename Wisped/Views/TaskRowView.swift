@@ -1,8 +1,9 @@
 // TaskRowView.swift
 // Target Membership: WispedApp
-// v1.1 — Creation timestamps, reinstate swipe, reminders, photo thumbnails
+// v1.2 — Creation timestamps, reinstate swipe, reminders, file attachment preview
 
 import SwiftUI
+import QuickLook
 import UserNotifications
 
 struct TaskRowView: View {
@@ -14,6 +15,7 @@ struct TaskRowView: View {
     @State private var reminderDate = Date().addingTimeInterval(3600)
     @State private var hasReminder = false
     @State private var showPhotoFullscreen = false
+    @State private var filePreviewURL: URL?
     
     var body: some View {
         HStack(spacing: 12) {
@@ -36,9 +38,9 @@ struct TaskRowView: View {
                         .strikethrough(task.status == .completed)
                         .foregroundColor(task.status == .completed ? .secondary : .primary)
                     
-                    // Photo indicator
-                    if task.hasPhoto {
-                        Image(systemName: "paperclip")
+                    // Attachment indicator
+                    if task.hasAttachment {
+                        Image(systemName: task.attachmentIcon)
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
@@ -70,21 +72,49 @@ struct TaskRowView: View {
                         .cornerRadius(4)
                 }
                 
-                // Photo thumbnail
-                if let photoURL = task.photoFileURL,
-                   let uiImage = UIImage(contentsOfFile: photoURL.path) {
-                    Button {
-                        showPhotoFullscreen = true
-                    } label: {
-                        Image(uiImage: uiImage)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 120, height: 80)
+                // Attachment preview
+                if task.hasAttachment {
+                    if let photoURL = task.photoFileURL,
+                       let uiImage = UIImage(contentsOfFile: photoURL.path) {
+                        // Image thumbnail
+                        Button {
+                            showPhotoFullscreen = true
+                        } label: {
+                            Image(uiImage: uiImage)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 120, height: 80)
+                                .cornerRadius(8)
+                                .clipped()
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 4)
+                    } else if let name = task.attachmentName, let fileURL = task.attachmentFileURL {
+                        // Non-image file chip — tappable to preview
+                        Button {
+                            filePreviewURL = prepareFileForPreview(source: fileURL, originalName: name)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: task.attachmentIcon)
+                                    .font(.caption)
+                                    .foregroundColor(.wispYellow)
+                                Text(name)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Image(systemName: "arrow.up.right.square")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary.opacity(0.6))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(.secondarySystemFill))
                             .cornerRadius(8)
-                            .clipped()
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 4)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.top, 4)
                 }
                 
                 // Creation timestamp
@@ -287,9 +317,33 @@ struct TaskRowView: View {
                 onDismiss: { showPhotoFullscreen = false }
             )
         }
+        .quickLookPreview($filePreviewURL)
         .onAppear {
             checkExistingReminder()
         }
+    }
+    
+    // MARK: - File Preview Helper
+    
+    /// Copies the CloudKit-cached file to temp with its original name so QuickLook
+    /// can determine the correct previewer from the file extension.
+    private func prepareFileForPreview(source: URL, originalName: String) -> URL {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("WispPreview", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        
+        let destURL = tempDir.appendingPathComponent(originalName)
+        
+        // Remove stale copy if exists
+        try? FileManager.default.removeItem(at: destURL)
+        
+        do {
+            try FileManager.default.copyItem(at: source, to: destURL)
+        } catch {
+            print("[Wisped] Failed to prepare file for preview: \(error)")
+            return source // fall back to original URL
+        }
+        
+        return destURL
     }
     
     // MARK: - Status Icon

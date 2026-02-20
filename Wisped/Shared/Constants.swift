@@ -50,7 +50,8 @@ enum WispedConstants {
         static let updatedAt = "updatedAt"
         static let completedBy = "completedBy"
         static let completedAt = "completedAt"
-        static let photoAsset = "photoAsset"
+        static let attachment = "photoAsset"  // CloudKit field name kept for schema compat
+        static let attachmentName = "attachmentName"
     }
     
     // MARK: - Task Status Values

@@ -590,6 +590,7 @@
     },
     "compose.photo_attached" : {
       "comment" : "Photo attached",
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {

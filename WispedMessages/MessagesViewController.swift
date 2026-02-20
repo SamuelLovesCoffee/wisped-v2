@@ -1,11 +1,12 @@
 // MessagesViewController.swift
 // Target Membership: WispedMessages
-// v1.1 — MSMessageLiveLayout with interactive transcript bubbles, photo attachments
+// v1.2 — MSMessageLiveLayout with interactive transcript bubbles, file attachments
 
 import UIKit
 import Messages
 import SwiftUI
 import CloudKit
+import UniformTypeIdentifiers
 import PhotosUI
 
 class MessagesViewController: MSMessagesAppViewController {
@@ -184,8 +185,8 @@ class MessagesViewController: MSMessagesAppViewController {
         
         return AnyView(
             ComposeWispView(
-                onSend: { [weak self] title, photoURL in
-                    self?.sendWisp(title: title, photoURL: photoURL, conversation: conversation)
+                onSend: { [weak self] title, attachmentURL, attachmentName in
+                    self?.sendWisp(title: title, attachmentURL: attachmentURL, attachmentName: attachmentName, conversation: conversation)
                 }
             )
         )
@@ -193,13 +194,14 @@ class MessagesViewController: MSMessagesAppViewController {
     
     // MARK: - Send a Wisp (with LiveLayout)
     
-    private func sendWisp(title: String, photoURL: URL?, conversation: MSConversation) {
+    private func sendWisp(title: String, attachmentURL: URL?, attachmentName: String?, conversation: MSConversation) {
         Task {
             do {
-                print("[Wisped] Extension: sending wisp '\(title)'\(photoURL != nil ? " with photo" : "")")
+                let attachInfo = attachmentURL != nil ? " with attachment '\(attachmentName ?? "file")'" : ""
+                print("[Wisped] Extension: sending wisp '\(title)'\(attachInfo)")
                 
-                let task = try await TaskStore.shared.createTaskForPartner(title: title, photoURL: photoURL)
-                let hasAttachment = photoURL != nil
+                let task = try await TaskStore.shared.createTaskForPartner(title: title, attachmentURL: attachmentURL, attachmentName: attachmentName)
+                let hasAttachment = attachmentURL != nil
                 let message = composeLiveMessage(for: task, action: "created", hasAttachment: hasAttachment)
                 
                 try await conversation.insert(message)
@@ -470,25 +472,47 @@ extension Color {
     static let wispYellow = Color(red: 253/255, green: 216/255, blue: 0/255) // #FDD800
 }
 
-// MARK: - Photo File Helper
+// MARK: - File Attachment Helper
 
-func savePhotoToTempFile(_ data: Data) -> URL? {
+/// Copies a file into the App Group container so CKAsset can reference it.
+/// For images, resizes to keep file size manageable. For other files, copies as-is.
+func copyFileToAppGroup(_ sourceURL: URL) -> URL? {
     guard let containerURL = FileManager.default.containerURL(
         forSecurityApplicationGroupIdentifier: WispedConstants.appGroupID
     ) else { return nil }
     
-    let photosDir = containerURL.appendingPathComponent("WispPhotos", isDirectory: true)
-    try? FileManager.default.createDirectory(at: photosDir, withIntermediateDirectories: true)
+    let attachDir = containerURL.appendingPathComponent("WispAttachments", isDirectory: true)
+    try? FileManager.default.createDirectory(at: attachDir, withIntermediateDirectories: true)
     
-    let fileName = UUID().uuidString + ".jpg"
-    let fileURL = photosDir.appendingPathComponent(fileName)
+    let ext = sourceURL.pathExtension.lowercased()
+    let imageExts = ["jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "tiff", "bmp"]
     
     do {
-        try data.write(to: fileURL)
-        print("[Wisped] Photo saved to: \(fileURL.lastPathComponent)")
-        return fileURL
+        if imageExts.contains(ext), let imageData = try? Data(contentsOf: sourceURL),
+           let uiImage = UIImage(data: imageData) {
+            // Resize and compress images
+            let maxDimension: CGFloat = 1600
+            let resized = resizeImage(uiImage, maxDimension: maxDimension)
+            if let jpegData = resized.jpegData(compressionQuality: 0.7) {
+                let fileName = UUID().uuidString + ".jpg"
+                let destURL = attachDir.appendingPathComponent(fileName)
+                try jpegData.write(to: destURL)
+                print("[Wisped] Image resized & saved: \(jpegData.count / 1024)KB → \(destURL.lastPathComponent)")
+                return destURL
+            }
+        }
+        
+        // Non-image files: copy as-is (up to 50 MB CKAsset limit)
+        let fileName = UUID().uuidString + "." + (ext.isEmpty ? "dat" : ext)
+        let destURL = attachDir.appendingPathComponent(fileName)
+        try FileManager.default.copyItem(at: sourceURL, to: destURL)
+        
+        let fileSize = (try? FileManager.default.attributesOfItem(atPath: destURL.path)[.size] as? Int) ?? 0
+        print("[Wisped] File copied: \(fileSize / 1024)KB → \(destURL.lastPathComponent)")
+        return destURL
+        
     } catch {
-        print("[Wisped] Failed to save photo: \(error)")
+        print("[Wisped] Failed to copy file: \(error)")
         return nil
     }
 }
@@ -656,36 +680,47 @@ struct NotLinkedView: View {
 
 struct ComposeWispView: View {
     
-    let onSend: (String, URL?) -> Void
+    let onSend: (String, URL?, String?) -> Void
     
     @State private var taskTitle = ""
     @State private var isSending = false
+    @State private var showFilePicker = false
     @State private var selectedPhotoItem: PhotosPickerItem?
-    @State private var attachedPhotoData: Data?
-    @State private var attachedThumbnail: UIImage?
+    @State private var attachedFileURL: URL?      // copy in App Group container
+    @State private var attachedFileName: String?   // original name
+    @State private var attachedThumbnail: UIImage? // preview (images only)
+    
+    private var hasAttachment: Bool { attachedFileURL != nil }
     
     var body: some View {
         VStack(spacing: 0) {
-            // Attached photo preview
-            if let thumbnail = attachedThumbnail {
+            // Attachment preview
+            if let fileName = attachedFileName {
                 HStack {
-                    Image(uiImage: thumbnail)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 48, height: 48)
-                        .cornerRadius(8)
-                        .clipped()
+                    if let thumbnail = attachedThumbnail {
+                        Image(uiImage: thumbnail)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 48, height: 48)
+                            .cornerRadius(8)
+                            .clipped()
+                    } else {
+                        Image(systemName: iconForFile(fileName))
+                            .font(.title2)
+                            .foregroundColor(.wispYellow)
+                            .frame(width: 48, height: 48)
+                    }
                     
-                    Text(NSLocalizedString("compose.photo_attached", comment: "Photo attached"))
+                    Text(fileName)
                         .font(.caption)
                         .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                     
                     Spacer()
                     
                     Button {
-                        attachedPhotoData = nil
-                        attachedThumbnail = nil
-                        selectedPhotoItem = nil
+                        removeAttachment()
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.body)
@@ -699,20 +734,28 @@ struct ComposeWispView: View {
             }
             
             // Compose row
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                // Photo library picker
                 PhotosPicker(
                     selection: $selectedPhotoItem,
                     matching: .images,
                     photoLibrary: .shared()
                 ) {
-                    Image(systemName: attachedPhotoData != nil ? "photo.fill" : "photo")
+                    Image(systemName: hasAttachment && attachedThumbnail != nil ? "photo.fill" : "photo")
                         .font(.title3)
-                        .foregroundColor(attachedPhotoData != nil ? .wispYellow : .secondary)
+                        .foregroundColor(hasAttachment && attachedThumbnail != nil ? .wispYellow : .secondary)
                 }
                 .buttonStyle(.plain)
-                .onChange(of: selectedPhotoItem) { _, newItem in
-                    loadPhoto(from: newItem)
+                
+                // File picker
+                Button {
+                    showFilePicker = true
+                } label: {
+                    Image(systemName: hasAttachment && attachedThumbnail == nil ? "paperclip.circle.fill" : "paperclip")
+                        .font(.title3)
+                        .foregroundColor(hasAttachment && attachedThumbnail == nil ? .wispYellow : .secondary)
                 }
+                .buttonStyle(.plain)
                 
                 TextField(NSLocalizedString("compose.placeholder", comment: "Send a wisp…"), text: $taskTitle)
                     .textFieldStyle(.roundedBorder)
@@ -732,6 +775,18 @@ struct ComposeWispView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
+        .fileImporter(
+            isPresented: $showFilePicker,
+            allowedContentTypes: [.pdf, .plainText, .spreadsheet, .presentation,
+                                  UTType("com.microsoft.word.doc") ?? .data,
+                                  UTType("org.openxmlformats.wordprocessingml.document") ?? .data],
+            allowsMultipleSelection: false
+        ) { result in
+            handleFileSelection(result)
+        }
+        .onChange(of: selectedPhotoItem) { _, newItem in
+            loadPhoto(from: newItem)
+        }
     }
     
     private var canSend: Bool {
@@ -742,14 +797,20 @@ struct ComposeWispView: View {
         let title = taskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, !isSending else { return }
         isSending = true
-        
-        var photoURL: URL? = nil
-        if let photoData = attachedPhotoData {
-            photoURL = savePhotoToTempFile(photoData)
-        }
-        
-        onSend(title, photoURL)
+        onSend(title, attachedFileURL, attachedFileName)
     }
+    
+    private func removeAttachment() {
+        if let url = attachedFileURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        attachedFileURL = nil
+        attachedFileName = nil
+        attachedThumbnail = nil
+        selectedPhotoItem = nil
+    }
+    
+    // MARK: - Photo Library handler
     
     private func loadPhoto(from item: PhotosPickerItem?) {
         guard let item = item else { return }
@@ -764,18 +825,77 @@ struct ComposeWispView: View {
                         return
                     }
                     
-                    let maxDimension: CGFloat = 1600
-                    let resized = resizeImage(uiImage, maxDimension: maxDimension)
-                    if let jpegData = resized.jpegData(compressionQuality: 0.7) {
-                        self.attachedPhotoData = jpegData
+                    let resized = resizeImage(uiImage, maxDimension: 1600)
+                    guard let jpegData = resized.jpegData(compressionQuality: 0.7) else { return }
+                    
+                    // Save to App Group as JPEG
+                    let fileName = "photo_\(UUID().uuidString).jpg"
+                    guard let containerURL = FileManager.default.containerURL(
+                        forSecurityApplicationGroupIdentifier: WispedConstants.appGroupID
+                    ) else { return }
+                    
+                    let attachDir = containerURL.appendingPathComponent("WispAttachments", isDirectory: true)
+                    try? FileManager.default.createDirectory(at: attachDir, withIntermediateDirectories: true)
+                    let destURL = attachDir.appendingPathComponent(fileName)
+                    
+                    do {
+                        try jpegData.write(to: destURL)
+                        self.attachedFileURL = destURL
+                        self.attachedFileName = fileName
                         self.attachedThumbnail = resized
                         print("[Wisped] Photo loaded: \(jpegData.count / 1024)KB")
+                    } catch {
+                        print("[Wisped] Failed to save photo: \(error)")
                     }
                     
                 case .failure(let error):
                     print("[Wisped] Photo load error: \(error)")
                 }
             }
+        }
+    }
+    
+    // MARK: - File picker handler
+    
+    private func handleFileSelection(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let sourceURL = urls.first else { return }
+            
+            guard sourceURL.startAccessingSecurityScopedResource() else {
+                print("[Wisped] Failed to access security-scoped resource")
+                return
+            }
+            defer { sourceURL.stopAccessingSecurityScopedResource() }
+            
+            let originalName = sourceURL.lastPathComponent
+            
+            guard let copiedURL = copyFileToAppGroup(sourceURL) else {
+                print("[Wisped] Failed to copy file to App Group")
+                return
+            }
+            
+            self.attachedFileURL = copiedURL
+            self.attachedFileName = originalName
+            self.attachedThumbnail = nil
+            self.selectedPhotoItem = nil
+            
+            print("[Wisped] File attached: \(originalName)")
+            
+        case .failure(let error):
+            print("[Wisped] File picker error: \(error)")
+        }
+    }
+    
+    private func iconForFile(_ name: String) -> String {
+        let ext = (name as NSString).pathExtension.lowercased()
+        switch ext {
+        case "pdf": return "doc.richtext"
+        case "doc", "docx", "pages": return "doc.text"
+        case "xls", "xlsx", "numbers": return "tablecells"
+        case "txt", "rtf": return "doc.plaintext"
+        case "jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "tiff", "bmp": return "photo"
+        default: return "paperclip"
         }
     }
 }
